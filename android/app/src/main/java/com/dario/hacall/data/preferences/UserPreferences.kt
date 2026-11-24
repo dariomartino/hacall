@@ -1,6 +1,7 @@
 package com.dario.hacall.data.preferences
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
@@ -33,32 +34,74 @@ data class UserSettings(
 const val DEFAULT_BACKEND_URL = "https://call.casadario.ovh"
 
 interface DeviceKeyStore {
-    var deviceKey: String?
+    fun get(): String?
+    fun set(value: String?)
 }
 
-class EncryptedDeviceKeyStore(context: Context) : DeviceKeyStore {
-    private val prefs by lazy {
-        // security-crypto 1.0.0 (stable) only has the deprecated MasterKeys API
-        @Suppress("DEPRECATION")
-        val alias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-        EncryptedSharedPreferences.create(
-            "device_secure", alias, context,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+/**
+ * Self-healing: after a backup restore the prefs file can survive without its Keystore key.
+ * Any failure deletes the file and behaves as unpaired, so the user just re-pairs.
+ */
+class EncryptedDeviceKeyStore(
+    private val create: () -> SharedPreferences,
+    private val deleteFile: () -> Unit
+) : DeviceKeyStore {
+
+    constructor(context: Context) : this(
+        create = {
+            // security-crypto 1.0.0 (stable) only has the deprecated MasterKeys API
+            @Suppress("DEPRECATION")
+            val alias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+            EncryptedSharedPreferences.create(
+                FILE, alias, context,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        },
+        deleteFile = { context.deleteSharedPreferences(FILE) }
+    )
+
+    private var prefs: SharedPreferences? = null
+
+    private fun open(): SharedPreferences = prefs ?: create().also { prefs = it }
+
+    private fun heal() {
+        prefs = null
+        runCatching { deleteFile() }
     }
-    override var deviceKey: String?
-        get() = prefs.getString("device_key", null)
-        set(value) = prefs.edit().putString("device_key", value).apply()
+
+    @Synchronized
+    override fun get(): String? = try {
+        open().getString(KEY, null)
+    } catch (e: Exception) {
+        heal()
+        null
+    }
+
+    @Synchronized
+    override fun set(value: String?) {
+        try {
+            open().edit().putString(KEY, value).apply()
+        } catch (e: Exception) {
+            heal()
+            open().edit().putString(KEY, value).apply()
+        }
+    }
+
+    companion object {
+        const val FILE = "device_secure"
+        private const val KEY = "device_key"
+    }
 }
 
 class UserPreferences(
     private val context: Context,
     private val keyStore: DeviceKeyStore = EncryptedDeviceKeyStore(context)
 ) {
+    // May touch the Keystore: call off the main thread.
     var deviceKey: String?
-        get() = keyStore.deviceKey
-        set(value) { keyStore.deviceKey = value }
+        get() = keyStore.get()
+        set(value) { keyStore.set(value) }
 
     companion object {
         val KEY_HA_URL = stringPreferencesKey("ha_server_url")

@@ -35,7 +35,8 @@ class SettingsViewModelTest {
         prefs,
         apiFactory = { _, key -> if (key == null) unpairedApi else pairedApi },
         fcmToken = { fcm },
-        deviceName = "Test"
+        deviceName = "Test",
+        io = testDispatcher
     )
 
     @Before
@@ -57,13 +58,14 @@ class SettingsViewModelTest {
     fun testUrlSanitizationLogic() {
         val viewModel = vm()
 
-        assertThat(viewModel.sanitizeUrl("192.168.1.100:8123")).isEqualTo("http://192.168.1.100:8123")
-        assertThat(viewModel.sanitizeUrl("192.168.1.100:8123/")).isEqualTo("http://192.168.1.100:8123")
+        assertThat(viewModel.sanitizeUrl("192.168.1.100:8123")).isEqualTo("https://192.168.1.100:8123")
+        assertThat(viewModel.sanitizeUrl("192.168.1.100:8123/")).isEqualTo("https://192.168.1.100:8123")
         assertThat(viewModel.sanitizeUrl("http://192.168.1.100:8123/")).isEqualTo("http://192.168.1.100:8123")
         assertThat(viewModel.sanitizeUrl("dario.nabu.casa")).isEqualTo("https://dario.nabu.casa")
         assertThat(viewModel.sanitizeUrl("dario.nabu.casa/")).isEqualTo("https://dario.nabu.casa")
         assertThat(viewModel.sanitizeUrl("https://ha.mydomain.com:8123")).isEqualTo("https://ha.mydomain.com:8123")
         assertThat(viewModel.sanitizeUrl("https://ha.mydomain.com:8123/")).isEqualTo("https://ha.mydomain.com:8123")
+        assertThat(viewModel.sanitizeUrl("call.casadario.ovh")).isEqualTo("https://call.casadario.ovh")
         assertThat(viewModel.sanitizeUrl("http://localhost:8123")).isEqualTo("http://localhost:8123")
         assertThat(viewModel.sanitizeUrl("http://localhost:8123/")).isEqualTo("http://localhost:8123")
         assertThat(viewModel.sanitizeUrl("   ")).isEqualTo("")
@@ -71,6 +73,14 @@ class SettingsViewModelTest {
         assertThat(viewModel.sanitizeUrl("https://")).isEqualTo("")
         assertThat(viewModel.sanitizeUrl("http:/")).isEqualTo("")
         assertThat(viewModel.sanitizeUrl("https:/")).isEqualTo("")
+    }
+
+    @Test
+    fun malformedUrlShowsUrlNonValido() = runTest {
+        coEvery { unpairedApi.pair(any(), any()) } throws IllegalArgumentException("Expected URL scheme")
+        val v = vm()
+        v.onEvent(SettingsUiEvent.Pair)
+        assertThat(v.uiState.value.feedbackMessage).isEqualTo("URL non valido")
     }
 
     @Test
