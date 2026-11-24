@@ -157,6 +157,14 @@ Endpoint: pairing, registrazione token FCM, risposta alle notifiche (`call_me`/`
 - Impostazioni: URL backend, pairing, profilo voce predefinito, ore di silenzio (inviate al backend).
 - Rimuovere la cronologia salvata solo in locale come fonte di verità: la fonte è il backend.
 
+### 5.7 Personalizzazione (richiesta di Dario)
+
+- **Identità del chiamante ("persona")**: nome visualizzato, immagine (scelta dalla galleria o fotocamera, ritagliata tonda), suoneria, vibrazione. Modificabili in qualsiasi momento dall'app.
+- Più persone salvabili (es. "Casa", "Allarme"); una predefinita, e ogni regola può indicare `persona: <nome>` in `event_data`. Per livello: suoneria diversa opzionale per `urgente`.
+- Le immagini e le suonerie restano **sul telefono**; il backend conosce solo l'id della persona (che arriva nella push e mostra nome/foto nella schermata di squillo, nella notifica e nella chiamata attiva). L'elenco delle persone viene sincronizzato al backend solo come id + nome, per poterle scegliere nelle regole.
+- La persona può essere legata a un profilo voce predefinito (es. "Allarme" → voce più seria), sovrascrivibile dalla regola.
+- Anche il nome con cui l'AI si presenta e il tono (formale/informale) fanno parte della persona e finiscono nel prompt di sistema.
+
 ## 6. Escalation
 
 Livelli per ogni `CallRequest`:
