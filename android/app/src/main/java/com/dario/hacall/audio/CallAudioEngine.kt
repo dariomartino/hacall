@@ -98,6 +98,12 @@ class CallAudioEngine(
         playbackJob = playback
         playback.invokeOnCompletion { _ended.value = ending.get() ?: "error" }
         uplinkJob = guarded { uplink() }
+        // A hangup between the check above and the job assignments could not cancel these jobs.
+        if (ending.get() != null) {
+            uplinkJob?.cancel()
+            playback.cancel()
+            return s.close()
+        }
         s.open(listener)
     }
 

@@ -3,7 +3,10 @@ package com.dario.hacall.audio
 import android.telecom.DisconnectCause
 import com.dario.hacall.network.CallSocket
 import com.dario.hacall.network.ServerMsg
+import android.media.AudioManager
 import com.dario.hacall.service.disconnectCodeFor
+import com.dario.hacall.service.focusGrantAllowsCall
+import com.dario.hacall.service.focusLossEndsCall
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -181,6 +184,20 @@ class CallAudioEngineTest {
         assertThat(engine.ready.value).isTrue()
         engine.hangup("user")
         assertThat(engine.ready.value).isFalse()
+    }
+
+    @Test
+    fun fallbackFocusLossEndsCall() {
+        assertThat(focusLossEndsCall(AudioManager.AUDIOFOCUS_LOSS)).isTrue()
+        assertThat(focusLossEndsCall(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)).isTrue()
+        assertThat(focusLossEndsCall(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)).isFalse()
+        assertThat(focusLossEndsCall(AudioManager.AUDIOFOCUS_GAIN)).isFalse()
+    }
+
+    @Test
+    fun fallbackFocusRefusedEndsCall() {
+        assertThat(focusGrantAllowsCall(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)).isTrue()
+        assertThat(focusGrantAllowsCall(AudioManager.AUDIOFOCUS_REQUEST_FAILED)).isFalse()
     }
 
     @Test

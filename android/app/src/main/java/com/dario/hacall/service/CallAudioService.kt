@@ -40,13 +40,17 @@ object CallEngineHolder {
     private val _current = MutableStateFlow<CallAudioEngine?>(null)
     val current: StateFlow<CallAudioEngine?> = _current.asStateFlow()
 
-    internal fun set(engine: CallAudioEngine?) {
+    // The Telecom connection of the current call (null on the fallback path), captured at answer time.
+    @Volatile private var connection: HACallConnection? = null
+
+    internal fun set(engine: CallAudioEngine?, conn: HACallConnection? = null) {
+        connection = conn
         _current.value = engine
     }
 
     /** Speaker on/off: through Telecom on the Telecom path, AudioManager on the fallback path. */
     fun setSpeaker(on: Boolean) {
-        val conn = HACallConnectionManager.activeConnection.value
+        val conn = connection
         if (conn != null && conn.state == Connection.STATE_ACTIVE) {
             @Suppress("DEPRECATION") // getCallAudioState: the replacement needs API 34
             val bluetooth = (conn.callAudioState?.supportedRouteMask ?: 0) and CallAudioState.ROUTE_BLUETOOTH != 0
@@ -73,6 +77,13 @@ object CallEngineHolder {
         }
     }
 }
+
+/** Fallback path: another app taking focus (a GSM or VoIP call) must end ours, or the mic keeps streaming. */
+fun focusLossEndsCall(focusChange: Int): Boolean =
+    focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+
+/** Fallback path: without focus another call owns the audio, so we must not start. */
+fun focusGrantAllowsCall(requestResult: Int): Boolean = requestResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
 
 /** Telecom disconnect code for an engine end reason. */
 fun disconnectCodeFor(reason: String): Int = when (reason) {
@@ -123,7 +134,8 @@ class CallAudioService : Service() {
         connection = HACallConnectionManager.activeConnection.value?.takeIf { it.callId == call.callId }
         // Telecom sets the mode and focus for its own calls; the fallback path does it here.
         if (connection == null) {
-            getSystemService(AudioManager::class.java)?.let {
+            val am = getSystemService(AudioManager::class.java)
+            am?.let {
                 savedAudioMode = it.mode
                 it.mode = AudioManager.MODE_IN_COMMUNICATION
                 focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -133,14 +145,26 @@ class CallAudioService : Service() {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
+                    .setOnAudioFocusChangeListener { change ->
+                        if (focusLossEndsCall(change)) {
+                            Log.w(TAG, "audio focus lost ($change): ending call ${call.callId}")
+                            engine?.hangup("error")
+                        }
+                    }
                     .build()
-                    .also { req -> it.requestAudioFocus(req) }
+            }
+            val result = focusRequest?.let { am?.requestAudioFocus(it) }
+            if (result != null && !focusGrantAllowsCall(result)) {
+                Log.w(TAG, "audio focus refused ($result): ending call ${call.callId}")
+                endCall(this, call.callId, "error", null)
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
 
         val e = CallAudioEngine(scope, { url -> WebSocketCallClient(url) }, AudioRecorder(), AudioTrackPlayer())
         engine = e
-        CallEngineHolder.set(e)
+        CallEngineHolder.set(e, connection)
         scope.launch {
             try {
                 e.start(HACallApp.userPreferences.userSettingsFlow.first().backendUrl, call.callId, call.callToken)
