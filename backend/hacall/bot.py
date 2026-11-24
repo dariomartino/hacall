@@ -1,0 +1,302 @@
+"""Pipecat call bot: app WebSocket <-> realtime voice LLM, with HA tools and the confirmation gate."""
+import asyncio
+import contextlib
+import logging
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+
+from fastapi import WebSocket
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.frames.frames import (
+    EndFrame,
+    InputAudioRawFrame,
+    InputTransportMessageFrame,
+    LLMRunFrame,
+    TranscriptionFrame,
+)
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineWorker
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.llm_service import LLMService
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
+from pipecat.workers.runner import WorkerRunner
+
+from hacall import voice
+from hacall.ha import HAClient
+from hacall.push import Pusher
+from hacall.serializer import HACallSerializer, message_frame
+from hacall.settings import Settings, VoiceProfile, get_profile
+from hacall.store import CallRecord, Persona, Store
+from hacall.tools import ActionEvent, CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
+
+log = logging.getLogger(__name__)
+
+APP_HANGUP_REASONS = frozenset({"user", "no_answer", "error"})
+END_CALL_WAIT = 10.0  # max wait for the goodbye to finish before hanging up
+TRANSCRIPT_TIMEOUT = 10.0  # a committed turn with no transcript by then counts as empty
+
+
+@dataclass
+class Deps:
+    settings: Settings
+    store: Store
+    ha: HAClient
+    pusher: Pusher | None
+    llm_factory: Callable[[VoiceProfile, Settings, str], LLMService] = voice.build_llm
+
+
+def build_system_prompt(persona: Persona | None, title: str, context: str,
+                        states: list[dict], now: datetime) -> str:
+    ai_name = persona.ai_name if persona else "l'assistente di casa"
+    tone = ("formale: dai del lei a Dario" if persona and persona.tone == "formale"
+            else "informale: dai del tu a Dario")
+    lines = []
+    for s in states:
+        name = (s.get("attributes") or {}).get("friendly_name")
+        lines.append(f"- {s['entity_id']}: {s['state']}" + (f" ({name})" if name else ""))
+    return "\n".join([
+        f"Sei {ai_name}, l'assistente vocale di Home Assistant. Stai telefonando a Dario.",
+        f"Tono {tone}.",
+        f"Motivo della chiamata: {title}.",
+        *([f"Contesto: {context}"] if context else []),
+        f"Data e ora attuali: {now:%d/%m/%Y %H:%M}.",
+        "Stati attuali delle entità:",
+        *(lines or ["- nessuno"]),
+        "Istruzioni:",
+        "- Parla per prima: saluta e spiega subito il motivo della chiamata.",
+        "- Parla in italiano, con frasi brevi e naturali.",
+        "- Per le azioni critiche chiedi una conferma esplicita e aspetta la risposta di Dario.",
+        "- Quando Dario saluta o la conversazione è finita, saluta brevemente e usa lo strumento end_call.",
+    ])
+
+
+@dataclass
+class _Turn:
+    item_id: str | None = None
+
+
+class _TurnLedger:
+    """Feeds the gate one final transcript per user turn, in turn order, each from its own turn.
+
+    With server VAD off the realtime service commits the input buffer once per local turn
+    (on UserStoppedSpeakingFrame), so the n-th user audio item OpenAI adds belongs to the
+    n-th turn. Transcripts carry their item_id, so a late or out-of-order one still lands on
+    its own turn; segments of one item merge while the turn waits for delivery. A turn whose
+    transcript never comes is delivered empty after TRANSCRIPT_TIMEOUT (fails closed).
+    """
+
+    def __init__(self, gate: ConfirmationGate):
+        self._gate = gate
+        self._turns: deque[_Turn] = deque()  # started, not yet delivered, in start order
+        self._items: deque[str] = deque()  # user audio items not yet matched to a turn
+        self._texts: dict[str, str] = {}
+
+    def turn_started(self) -> None:
+        self._gate.on_user_started_speaking()
+        self._turns.append(_Turn())
+        self._match()
+
+    def item_added(self, item_id: str) -> None:
+        self._items.append(item_id)
+        self._match()
+
+    def transcript(self, item_id: str | None, text: str) -> None:
+        if item_id is None:
+            return  # not attributable to a turn: never reaches the gate
+        self._texts[item_id] = " ".join(t for t in (self._texts.get(item_id), text.strip()) if t)
+        self._flush()
+
+    def _expire(self, item_id: str) -> None:
+        self._texts.setdefault(item_id, "")
+        self._flush()
+
+    def _match(self) -> None:
+        for turn in self._turns:
+            if not self._items:
+                return
+            if turn.item_id is None:
+                turn.item_id = self._items.popleft()
+                asyncio.get_running_loop().call_later(TRANSCRIPT_TIMEOUT, self._expire, turn.item_id)
+
+    def _flush(self) -> None:
+        while self._turns and self._turns[0].item_id in self._texts:
+            self._gate.on_user_turn(self._texts[self._turns.popleft().item_id])
+
+
+class _AppInput(FrameProcessor):
+    """Right after transport.input(): app control messages, and the mute itself."""
+
+    def __init__(self, on_hangup):
+        super().__init__()
+        self._on_hangup = on_hangup
+        self._muted = False
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InputTransportMessageFrame):
+            msg = frame.message
+            if msg["type"] == "mute":
+                self._muted = msg.get("muted") is True
+            elif msg["type"] == "hangup":
+                await self._on_hangup(msg.get("reason"))
+        elif not (self._muted and isinstance(frame, InputAudioRawFrame)):
+            await self.push_frame(frame, direction)
+
+
+class _TranscriptTap(FrameProcessor):
+    """Between the user aggregator and the LLM: final user transcripts, with their item_id."""
+
+    def __init__(self, on_transcript):
+        super().__init__()
+        self._on_transcript = on_transcript
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, TranscriptionFrame) and direction == FrameDirection.UPSTREAM:
+            await self._on_transcript(getattr(frame.result, "item_id", None), frame.text)
+        await self.push_frame(frame, direction)
+
+
+async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope) -> str:
+    """Run one accepted call WebSocket to the end; returns the end reason.
+
+    "completed" (end_call), the app's hangup reason ("user" | "no_answer" | "error"),
+    "dropped" (client gone without hangup) or "failed" (voice LLM unavailable).
+    """
+    settings, store = deps.settings, deps.store
+    persona = (await store.get_persona(call.persona_id) if call.persona_id else None) \
+        or await store.default_persona()
+    try:
+        profile = get_profile(settings, call.voice_profile or (persona and persona.voice_profile))
+    except KeyError:
+        profile = get_profile(settings, None)
+    states = [s for e in scope.entities if (s := deps.ha.get_state(e))]
+    prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
+    try:
+        llm = deps.llm_factory(profile, settings, prompt)
+    except Exception:
+        log.exception("voice LLM unavailable for call %s", call.call_id)
+        await websocket.send_json({"type": "hangup", "reason": "ai_unavailable"})
+        await websocket.close()
+        return "failed"
+
+    end_reason: str | None = None
+    ending: asyncio.Task | None = None
+    gate = ConfirmationGate()
+    ledger = _TurnLedger(gate)
+    assistant_idle = asyncio.Event()
+    assistant_idle.set()
+
+    async def send(msg: dict):
+        await worker.queue_frame(message_frame(msg))
+
+    async def finish(reason: str, hangup: str | None = None, graceful: bool = False):
+        nonlocal end_reason
+        if end_reason:
+            return
+        end_reason = reason
+        if hangup:
+            await send({"type": "hangup", "reason": hangup})
+        if graceful:
+            await worker.queue_frame(EndFrame())
+        else:
+            await worker.cancel()
+
+    async def on_app_hangup(reason):
+        await finish(reason if reason in APP_HANGUP_REASONS else "user")
+
+    async def on_action(ev: ActionEvent):
+        await store.add_action(call.call_id, ev.service, ev.entity_id, ev.status, ev.message)
+        await send({"type": "action", "status": ev.status, "service": ev.service,
+                    "entity_id": ev.entity_id, "message": ev.message})
+
+    async def hang_up_after_goodbye():
+        await worker.flush_pipeline()  # what the LLM already pushed reaches the assistant aggregator
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(END_CALL_WAIT):
+                await assistant_idle.wait()
+        await finish("completed", "completed", graceful=True)
+
+    async def on_end():
+        nonlocal ending
+        # Own task: the tool call is cancelled if the user interrupts, the hangup must not be.
+        ending = ending or asyncio.create_task(hang_up_after_goodbye())
+
+    async def on_transcript(item_id: str | None, text: str):
+        ledger.transcript(item_id, text)
+        if text := text.strip():
+            await store.add_transcript(call.call_id, "user", text)
+            await send({"type": "transcript", "role": "user", "text": text, "final": True})
+
+    tools = register_ha_tools(llm, deps.ha, ToolPolicy(settings, scope), gate, on_action, on_end)
+    context = LLMContext(tools=tools)
+    aggregators = LLMContextAggregatorPair(
+        context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()))
+    transport = FastAPIWebsocketTransport(websocket, FastAPIWebsocketParams(
+        audio_in_enabled=True, audio_out_enabled=True, serializer=HACallSerializer()))
+    worker = PipelineWorker(Pipeline([
+        transport.input(),
+        _AppInput(on_app_hangup),
+        aggregators.user(),
+        _TranscriptTap(on_transcript),
+        llm,
+        transport.output(),
+        aggregators.assistant(),
+    ]), enable_rtvi=False)
+
+    @transport.event_handler("on_client_connected")
+    async def _connected(_transport, _ws):
+        await worker.queue_frames([
+            message_frame({"type": "ready", "call_id": call.call_id,
+                           "in_sample_rate": 16000, "out_sample_rate": 24000}),
+            LLMRunFrame(),  # the AI speaks first
+        ])
+
+    @transport.event_handler("on_client_disconnected")
+    async def _disconnected(_transport, _ws):
+        await finish("dropped")
+
+    @worker.event_handler("on_pipeline_error")
+    async def _error(_worker, frame):
+        if frame.processor is llm:  # auth, quota, connection: the call cannot go on
+            log.error("voice LLM error on call %s: %s", call.call_id, frame.error)
+            await finish("failed", "ai_unavailable")
+
+    # Sync handlers: they run whole in their task's first step, so turns and items are
+    # recorded in the order Pipecat raised them.
+    @aggregators.user().event_handler("on_user_turn_started")
+    def _turn_started(_aggregator, _strategy):
+        ledger.turn_started()
+
+    @llm.event_handler("on_conversation_item_created")
+    def _item_created(_llm, item_id, item):
+        if item.type == "message" and item.role == "user" \
+                and any(c.type == "input_audio" for c in item.content or []):
+            ledger.item_added(item_id)
+
+    @aggregators.assistant().event_handler("on_assistant_turn_started")
+    def _assistant_started(_aggregator):
+        assistant_idle.clear()
+
+    @aggregators.assistant().event_handler("on_assistant_turn_stopped")
+    async def _assistant_stopped(_aggregator, message):
+        if text := message.content.strip():
+            await store.add_transcript(call.call_id, "assistant", text)
+            await send({"type": "transcript", "role": "assistant", "text": text, "final": True})
+        assistant_idle.set()
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    try:
+        await runner.run()
+    finally:
+        if ending and not ending.done():
+            ending.cancel()
+    return end_reason or "dropped"
