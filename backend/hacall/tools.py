@@ -1,6 +1,7 @@
 """HA tools exposed to the voice LLM: read/act perimeter and spoken confirmation gate."""
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -15,6 +16,8 @@ from hacall.settings import Settings
 
 log = logging.getLogger(__name__)
 
+# Keys HA reads as targets: model data must never widen a call beyond its entity_id.
+TARGET_KEYS = frozenset({"entity_id", "device_id", "area_id", "floor_id", "label_id", "target"})
 FORBIDDEN_DOMAINS = frozenset({"shell_command", "command_line", "hassio", "python_script",
                                "script", "homeassistant", "recorder"})
 
@@ -24,6 +27,10 @@ class AllowedAction:
     service: str  # "domain.service"
     entity_id: str
     data: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.service = self.service.strip().lower()
+        self.entity_id = self.entity_id.strip().lower()
 
 
 @dataclass
@@ -40,41 +47,70 @@ class ActionEvent:
     message: str
 
 
+@dataclass
+class _Pending:
+    key: str
+    start_seq: int
+    text: str | None = None  # first eligible turn, the only one that decides
+    claimed: bool = False
+    decided: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 class ConfirmationGate:
-    """Accepts a critical action only on an affirmative user turn spoken after the request."""
+    """Accepts a critical action only on an affirmative user turn spoken after the request.
+
+    Contract: call on_user_started_speaking() when the user starts a turn (Pipecat
+    on_user_turn_started) and on_user_turn(text) with that turn's final transcript.
+    Transcripts pair FIFO with speech starts, so a command whose transcript lands after
+    the function call still counts as speech begun before request(). Only the first turn
+    whose speech started after request() decides; if it is not AFFIRMATIVE the request
+    is dropped and later confirms find nothing pending.
+    """
 
     def __init__(self, timeout: float = 3.0):
         self._timeout = timeout
-        self._turns = 0
-        self._last_text = ""
-        self._pending: tuple[str, int] | None = None
-        self._event = asyncio.Event()
+        self._start_seq = 0
+        self._starts: deque[int] = deque()
+        self._pending: _Pending | None = None
+
+    def on_user_started_speaking(self) -> None:
+        self._start_seq += 1
+        self._starts.append(self._start_seq)
 
     def on_user_turn(self, text: str) -> None:
-        self._turns += 1
-        self._last_text = text
-        self._event.set()
-        self._event = asyncio.Event()
+        if self._starts:
+            start = self._starts.popleft()
+        else:  # no start event seen: the turn starts now
+            self._start_seq += 1
+            start = self._start_seq
+        p = self._pending
+        if p is None or p.text is not None or start <= p.start_seq:
+            return
+        p.text = text
+        p.decided.set()
+        if parse_confirmation_intent(text) is not Intent.AFFIRMATIVE:
+            self._pending = None
 
     def request(self, action_key: str) -> None:
-        self._pending = (action_key, self._turns)
+        self._pending = _Pending(action_key, self._start_seq)
 
     def is_pending(self, action_key: str) -> bool:
-        return self._pending is not None and self._pending[0] == action_key
+        return self._pending is not None and self._pending.key == action_key
 
     async def confirmed(self, action_key: str) -> bool:
-        if not self.is_pending(action_key):
+        p = self._pending
+        if p is None or p.key != action_key or p.claimed:
             return False
-        index = self._pending[1]
-        self._pending = None  # one decision per request, whatever the outcome
+        p.claimed = True  # one decision per request, even with concurrent confirms
         try:
             async with asyncio.timeout(self._timeout):
-                while self._turns <= index:
-                    await self._event.wait()
+                await p.decided.wait()
         except TimeoutError:
             return False
-        # Latest turn = the user's current answer; anything but a clear yes refuses.
-        return parse_confirmation_intent(self._last_text) is Intent.AFFIRMATIVE
+        finally:
+            if self._pending is p:
+                self._pending = None
+        return parse_confirmation_intent(p.text) is Intent.AFFIRMATIVE
 
 
 class ToolPolicy:
@@ -102,7 +138,9 @@ class ToolPolicy:
     def service_data(self, domain: str, service: str, entity_id: str, data: dict) -> dict:
         """Scope actions run their own data; global services pass the model's. entity_id is always forced."""
         action = self._scope_action(domain, service, entity_id)
-        return {**(action.data if action else data), "entity_id": entity_id}
+        if action:
+            return {**action.data, "entity_id": entity_id}
+        return {**{k: v for k, v in data.items() if k not in TARGET_KEYS}, "entity_id": entity_id}
 
 
 def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationGate,
@@ -132,6 +170,9 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
         if not all(isinstance(v, str) and v for v in (domain, service, entity_id)) or not isinstance(data, dict):
             await reply({"status": "rejected", "reason": "invalid_arguments"}, "rejected", "Richiesta non valida")
             return
+        # Normalise so case tricks cannot dodge critical_domains or the forbidden list.
+        domain, service, entity_id = (v.strip().lower() for v in (domain, service, entity_id))
+        svc = f"{domain}.{service}"
         verdict = policy.check_call(domain, service, entity_id, data)
         if verdict == "forbidden":
             await reply({"status": "rejected", "reason": "not_allowed"}, "rejected", "Non consentito")

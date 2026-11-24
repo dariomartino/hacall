@@ -228,3 +228,53 @@ async def test_ha_error_reported_failed(env):
     r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.k")
     assert r == {"status": "failed", "error": "timeout"}
     assert events[-1].status == "failed"
+
+
+async def test_stale_pending_rejected_after_non_affirmative_turn(env):
+    llm, ha, gate, _, _, _ = env(scope=LOCK_SCOPE, timeout=0.05)
+    args = dict(domain="lock", service="unlock", entity_id="lock.front")
+    await llm.call("call_service", **args)
+    gate.on_user_turn("no, aspetta")
+    gate.on_user_turn("sì")
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r == {"status": "rejected", "reason": "no_pending_confirmation"}
+    assert ha.calls == []
+
+
+async def test_command_transcript_arriving_late_does_not_confirm(env):
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("cover.open_cover", "cover.garage", {})])
+    llm, ha, gate, _, _, _ = env(scope=scope, timeout=0.05)
+    args = dict(domain="cover", service="open_cover", entity_id="cover.garage")
+    gate.on_user_started_speaking()
+    await llm.call("call_service", **args)
+    gate.on_user_turn("apri il garage")  # transcript of the command itself, late
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+
+
+async def test_affirmative_after_request_speech_start_confirms(env):
+    llm, ha, gate, _, _, _ = env(scope=LOCK_SCOPE)
+    args = dict(domain="lock", service="unlock", entity_id="lock.front")
+    await llm.call("call_service", **args)
+    gate.on_user_started_speaking()
+    gate.on_user_turn("sì")
+    assert await llm.call("call_service", **args, confirm=True) == {"status": "executed"}
+    assert len(ha.calls) == 1
+
+
+async def test_model_data_target_keys_stripped(env):
+    llm, ha, _, _, _, _ = env(settings=make_settings(allowed_services=["light.turn_on"]))
+    data = {"brightness": 5, "area_id": "casa", "device_id": "d", "floor_id": "f",
+            "label_id": "l", "target": {"area_id": "casa"}, "entity_id": "light.all"}
+    r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.k", data=data)
+    assert r == {"status": "executed"}
+    assert ha.calls == [("light", "turn_on", {"brightness": 5, "entity_id": "light.k"})]
+
+
+async def test_mixed_case_domain_still_critical(env):
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("Lock.Unlock", "Lock.Front", {})])
+    llm, ha, _, _, _, _ = env(scope=scope)
+    r = await llm.call("call_service", domain=" LOCK ", service="Unlock", entity_id="lock.FRONT")
+    assert r["status"] == "needs_confirmation"
+    assert ha.calls == []
