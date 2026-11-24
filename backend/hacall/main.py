@@ -1,5 +1,9 @@
 """Production entry point: `uvicorn hacall.main:app`."""
 import logging
+import re
+import sys
+
+from loguru import logger
 
 from hacall.api import create_app
 from hacall.bot import Deps
@@ -10,6 +14,24 @@ from hacall.store import Store
 
 logging.basicConfig(level=logging.INFO)  # uvicorn only configures its own loggers
 log = logging.getLogger(__name__)
+logger.remove()  # pipecat logs through loguru at DEBUG by default
+logger.add(sys.stderr, level="INFO")
+
+_TOKEN_RE = re.compile(r"token=[^&\s\"']+")
+
+
+class RedactTokens(logging.Filter):
+    """Hide call tokens that uvicorn logs as part of WebSocket/request URLs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if "token=" in msg:
+            record.msg, record.args = _TOKEN_RE.sub("token=***", msg), None
+        return True
+
+
+for _name in ("uvicorn.error", "uvicorn.access"):
+    logging.getLogger(_name).addFilter(RedactTokens())
 
 
 async def build_deps() -> Deps:

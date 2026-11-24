@@ -35,7 +35,7 @@ options:
   allowed_services: []
   firebase_credentials_path: "/config/firebase.json"
 schema:
-  public_url: str
+  public_url: str?
   pairing_code: password?
   openai_api_key: password
   voice_profiles:

@@ -18,7 +18,7 @@ class VoiceProfile(BaseModel):
 
 
 class Settings(BaseModel):
-    public_url: str
+    public_url: str = ""  # unused: the app uses its own configured backend URL
     pairing_code: str
     openai_api_key: str
     voice_profiles: list[VoiceProfile]

@@ -143,7 +143,7 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         try:
             await request.app.state.deps.store.replace_personas(
                 dev.id, [Persona(**p.model_dump()) for p in body])
-        except (ValueError, sqlite3.IntegrityError):  # >1 default, duplicate id, id of another device
+        except (ValueError, sqlite3.IntegrityError):  # >1 default, duplicate id
             raise HTTPException(400, "invalid_personas")
 
     @app.get("/api/voice-profiles")

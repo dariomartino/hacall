@@ -66,3 +66,11 @@ def test_empty_pairing_file_regenerated(tmp_path):
     code = load_settings(write_options(tmp_path), {}).pairing_code
     assert len(code) == 8 and code.isdigit()
     assert (tmp_path / "pairing_code").read_text() == code
+
+
+def test_public_url_optional(tmp_path):
+    path = write_options(tmp_path)
+    opts = json.loads(path.read_text())
+    del opts["public_url"]
+    path.write_text(json.dumps(opts))
+    assert load_settings(path, {"SUPERVISOR_TOKEN": "x"}).public_url == ""

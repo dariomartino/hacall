@@ -134,7 +134,11 @@ class Store:
         if sum(p.is_default for p in personas) > 1:
             raise ValueError("more than one default persona")
         try:
-            await self._db.execute("DELETE FROM personas WHERE device_id = ?", (device_id,))
+            # Single home: a re-paired device takes over persona ids an old device still owns.
+            ids = [p.id for p in personas]
+            await self._db.execute(
+                f"DELETE FROM personas WHERE device_id = ? OR id IN ({', '.join('?' * len(ids))})",
+                (device_id, *ids))
             await self._db.executemany(
                 "INSERT INTO personas VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(p.id, device_id, p.name, p.ai_name, p.tone, p.voice_profile, int(p.is_default)) for p in personas],

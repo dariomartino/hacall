@@ -49,6 +49,15 @@ async def test_personas_replace_keeps_single_default(store):
     assert await store.get_persona("p1") is None
 
 
+async def test_replace_personas_takes_over_other_device_ids(store):
+    a = await store.add_device("a", "ka")
+    b = await store.add_device("b", "kb")
+    await store.replace_personas(a, [persona("p1", True), persona("pa")])
+    await store.replace_personas(b, [Persona("p1", "Nuovo", "Ai", "informale", None, True)])
+    assert (await store.default_persona()).name == "Nuovo"
+    assert (await store.get_persona("pa")) is not None  # only the colliding ids move
+
+
 async def test_call_lifecycle_update_and_list_order_desc(store):
     await store.create_call(call("c1", 1.0))
     await store.create_call(call("c2", 2.0))

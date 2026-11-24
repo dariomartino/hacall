@@ -262,7 +262,7 @@ def test_call_end_fires_ha_event(env):
         with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
             read_until_close(ws)
             ev = wait_until(lambda: ended_events(env), "ha event")
-        assert ev == [{"call_id": call_id, "title": "Chiamata di prova", "status": "completed",
+        assert ev == [{"call_id": call_id, "title": "Chiamata di prova", "status": "completed", "end_reason": "completed",
                        "summary": "assistant: Ciao Dario\nuser: ciao a te"}]
 
 
@@ -362,8 +362,6 @@ def test_personas_validation(env):
     with client(env) as c:
         h, other = pair(c), pair(c, fcm=None)
         assert c.put("/api/personas", json=[PERSONA], headers=other).status_code == 204
-        r = c.put("/api/personas", json=[PERSONA], headers=h)
-        assert (r.status_code, r.json()) == (400, {"detail": "invalid_personas"})
         r = c.put("/api/personas", json=[{**PERSONA, "id": "a"}, {**PERSONA, "id": "a"}], headers=h)
         assert (r.status_code, r.json()) == (400, {"detail": "invalid_personas"})
         for bad in ([{**PERSONA, "id": f"x{i}"} for i in range(21)],
@@ -373,6 +371,16 @@ def test_personas_validation(env):
             assert (r.status_code, r.json()) == (422, {"detail": "invalid_request"})
         assert c.put("/api/personas", json=[{**PERSONA, "id": f"x{i}"} for i in range(20)],
                      headers=h).status_code == 204
+
+
+def test_repair_takes_over_persona_ids(env):
+    with client(env) as c:
+        a, b = pair(c), pair(c, fcm=None)
+        assert c.put("/api/personas", json=[PERSONA], headers=a).status_code == 204
+        p1 = {**PERSONA, "is_default": True}
+        assert c.put("/api/personas", json=[p1], headers=b).status_code == 204
+        start(c, b, env)
+        assert env.pusher.sent[-1][1]["persona_id"] == PERSONA["id"]
 
 
 def test_unknown_persona_is_not_pushed(env):

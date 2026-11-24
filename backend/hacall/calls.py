@@ -130,6 +130,7 @@ class CallService:
         summary = "\n".join(f"{t.role}: {t.text}" for t in (await store.transcript(call_id))[-5:])
         try:
             await self.deps.ha.fire_event(END_EVENT, {"call_id": call_id, "title": call.title,
-                                                      "status": status, "summary": summary})
+                                                      "status": status, "end_reason": reason,
+                                                      "summary": summary})
         except Exception as e:
             log.error("could not fire %s for call %s: %s", END_EVENT, call_id, e)
