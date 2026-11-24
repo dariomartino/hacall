@@ -19,7 +19,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import run_test
 
 from tests.fake_llm import FakeRealtimeLLM
-from hacall.bot import Deps, _AppInput, _TurnLedger, build_system_prompt, run_call
+from hacall.bot import Deps, _AppInput, _TurnLedger, build_system_prompt, prompt_states, run_call
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import CallRecord, Persona
 from hacall.tools import AllowedAction, CallScope
@@ -53,6 +53,9 @@ class FakeHA:
 
     def get_state(self, entity_id):
         return {"entity_id": entity_id, "state": "locked", "attributes": {}}
+
+    def all_states(self):
+        return [self.get_state("lock.porta")]
 
     async def call_service(self, domain, service, data):
         self.calls.append((domain, service, data))
@@ -337,3 +340,40 @@ def test_poison_logged_once(caplog):
     for i in range(3):
         ledger.item_added(f"i{i}")  # no started turn: each one is surplus
     assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+
+
+def _st(eid, state="on", name=None):
+    return {"entity_id": eid, "state": state, "attributes": {"friendly_name": name} if name else {}}
+
+
+def test_prompt_states_scope_readable_and_service_domains():
+    states = [_st("sensor.t"), _st("light.a"), _st("cover.g"), _st("lock.porta"), _st("camera.x")]
+    settings = make_settings().model_copy(update={"readable_domains": ["light"],
+                                                  "allowed_services": ["cover.open_cover"]})
+    got = [s["entity_id"] for s in prompt_states(states, settings, SCOPE)]
+    assert got[0] == "lock.porta"  # scope first
+    assert sorted(got) == ["cover.g", "light.a", "lock.porta"]
+
+
+def test_prompt_states_capped_at_60():
+    states = [_st(f"light.l{i}") for i in range(100)]
+    settings = make_settings().model_copy(update={"readable_domains": ["light"]})
+    assert len(prompt_states(states, settings, CallScope(entities=[], allowed_actions=[]))) == 60
+
+
+def test_prompt_lists_entities_with_name_and_forbids_suggesting_answer():
+    prompt = build_system_prompt(None, "Porta aperta", "", [_st("cover.garage", "closed", "Garage")],
+                                 datetime(2026, 11, 24, 18, 30))
+    assert "- cover.garage — Garage — closed" in prompt
+    assert "Confermi?" in prompt and "dimmi sì" in prompt
+
+
+def test_run_call_prompt_lists_ha_entities():
+    prompts = []
+
+    def capture(profile, settings, prompt):
+        prompts.append(prompt)
+        raise RuntimeError("stop here")
+
+    run(factory=capture)
+    assert "- lock.porta — lock.porta — locked" in prompts[0]

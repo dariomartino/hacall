@@ -196,6 +196,10 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
         if verdict == "forbidden":
             await reply({"status": "rejected", "reason": "not_allowed"}, "rejected", "Non consentito")
             return
+        # A guessed id must never reach the gate or HA (checked after the perimeter so it leaks nothing).
+        if ha.get_state(entity_id) is None:
+            await reply({"status": "rejected", "reason": "not_found"}, "rejected", "Entità non trovata")
+            return
         if verdict == "critical":
             key = f"{svc}:{entity_id}"
             if not confirm:

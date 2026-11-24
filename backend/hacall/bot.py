@@ -42,6 +42,7 @@ APP_HANGUP_REASONS = frozenset({"user", "no_answer", "error"})
 END_CALL_WAIT = 10.0  # max wait for the goodbye to finish before hanging up
 TRANSCRIPT_TIMEOUT = 10.0  # a committed turn with no transcript by then counts as empty
 READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fails
+PROMPT_ENTITIES_MAX = 60  # entity list in the prompt, so the model never guesses ids
 
 
 @dataclass
@@ -55,6 +56,14 @@ class Deps:
     ready_timeout_secs: float = READY_TIMEOUT
 
 
+def prompt_states(states: list[dict], settings: Settings, scope: CallScope) -> list[dict]:
+    """Scope entities first, then those in readable_domains or in an allowed service's domain; capped."""
+    domains = {d.strip().lower() for d in settings.readable_domains}         | {s.strip().lower().split(".", 1)[0] for s in settings.allowed_services}
+    scoped = {e.strip().lower() for e in scope.entities}
+    picked = [s for s in states if s["entity_id"] in scoped]         + [s for s in states if s["entity_id"] not in scoped and s["entity_id"].split(".", 1)[0] in domains]
+    return picked[:PROMPT_ENTITIES_MAX]
+
+
 def build_system_prompt(persona: Persona | None, title: str, context: str,
                         states: list[dict], now: datetime) -> str:
     tone = ("formale: dai del lei a Dario" if persona and persona.tone == "formale"
@@ -62,7 +71,7 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
     lines = []
     for s in states:
         name = (s.get("attributes") or {}).get("friendly_name")
-        lines.append(f"- {s['entity_id']}: {s['state']}" + (f" ({name})" if name else ""))
+        lines.append(f"- {s['entity_id']} — {name or s['entity_id']} — {s['state']}")
     return "\n".join([
         (f"Sei {persona.ai_name}, l'assistente" if persona else "Sei l'assistente")
         + " vocale di Home Assistant. Stai telefonando a Dario.",
@@ -70,12 +79,14 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
         f"Motivo della chiamata: {title}.",
         *([f"Contesto: {context}"] if context else []),
         f"Data e ora attuali: {now:%d/%m/%Y %H:%M}.",
-        "Stati attuali delle entità:",
+        "Entità disponibili (entity_id — nome — stato); usa solo questi entity_id, non inventarne:",
         *(lines or ["- nessuno"]),
         "Istruzioni:",
         "- Parla per prima: saluta e spiega subito il motivo della chiamata.",
         "- Parla in italiano, con frasi brevi e naturali.",
         "- Per le azioni critiche chiedi una conferma esplicita e aspetta la risposta di Dario.",
+        "- Per chiedere conferma chiedi solo \"Confermi?\": non suggerire mai la parola da dire "
+        "(mai \"dimmi sì\" o simili).",
         "- Quando Dario saluta o la conversazione è finita, saluta brevemente e usa lo strumento end_call.",
     ])
 
@@ -189,7 +200,7 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, call.voice_profile or (persona and persona.voice_profile))
     except KeyError:
         profile = get_profile(settings, None)
-    states = [s for e in scope.entities if (s := deps.ha.get_state(e))]
+    states = prompt_states(deps.ha.all_states(), settings, scope)
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
     try:
         llm = deps.llm_factory(profile, settings, prompt)

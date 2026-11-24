@@ -8,28 +8,24 @@ class Intent(Enum):
     AMBIGUOUS = "ambiguous"
 
 
-# Regex Patterns for Multilingual NLP Confirmation (Italian + English)
-AFFIRMATIVE_PATTERN = re.compile(
-    r"\b("
-    # Italian affirmative tokens
-    r"s[iì]|confermo|conferma|procedi|esegui|fallo|"
-    r"certamente|certo|esatto|d['\s]?accordo|va\s+bene|fai\s+pure|vai\s+avanti|volentieri|perfetto|"
-    # English affirmative tokens
+# Affirmative = the WHOLE utterance is affirmative tokens (first one a real confirm word,
+# then confirm words or courtesy fillers). Anything else ("vai avanti a parlare",
+# "sì, apri il garage") is not a confirmation: fail closed.
+_SEP = r"[\s,.;:!]+"
+_CONFIRM_WORD = r"(?:confermo|conferma|procedi|esegui|fallo)"
+_AFFIRM_TOKEN = (
+    # Unaccented "si" is also the reflexive pronoun: only as "si <confirm word>" (whole "si" handled apart).
+    r"(?:s[ìí]|si(?=" + _SEP + _CONFIRM_WORD + r")|" + _CONFIRM_WORD + r"|"
+    r"certamente|certo|esatto|d['’\s]?accordo|va\s+bene|fai\s+pure|vai\s+avanti|volentieri|perfetto|"
     r"yes|yeah|yep|sure|proceed|execute|confirm|confirmed|do\s+it|"
-    r"go\s+ahead|ok|okay|absolutely|please\s+do|affirmative"
-    r")\b",
+    r"go\s+ahead|ok|okay|absolutely|please\s+do|affirmative)"
+)
+_FILLER = r"(?:grazie|pure|please|thanks)"
+AFFIRMATIVE_PATTERN = re.compile(
+    r"[\s.!]*" + _AFFIRM_TOKEN + r"(?:" + _SEP + r"(?:" + _AFFIRM_TOKEN + r"|" + _FILLER + r"))*[\s.!]*",
     re.IGNORECASE,
 )
-
-# Unequivocal double affirmation required to overcome hesitation/hedging
-DOUBLE_AFFIRMATIVE_PATTERN = re.compile(
-    r"\b("
-    r"(?:s[iì]|yes)\s+(?:confermo|conferma|procedi|esegui|fallo|confirm|proceed|execute)|"
-    r"(?:confermo|conferma|confirm)\s+(?:s[iì]|yes|procedi|esegui|proceed|execute)|"
-    r"(?:certo|certamente|sure)\s+(?:confermo|conferma|procedi|esegui|confirm|proceed)"
-    r")\b",
-    re.IGNORECASE,
-)
+BARE_SI_PATTERN = re.compile(r"[\s.!]*si[\s.!]*", re.IGNORECASE)
 
 NEGATIVE_PATTERN = re.compile(
     r"\b("
@@ -64,7 +60,7 @@ NEGATED_AFFIRMATIVE_PATTERN = re.compile(
 # and signal ambiguity rather than a clear negative intent
 HEDGING_PATTERN = re.compile(
     r"\b("
-    r"forse|magari|vediamo|non\s+so|non\s+saprei|boh|mah|dipende|maybe|perhaps|"
+    r"forse|magari|vediamo|aspettiamo|dopo|prima|per[òo]|ma|non\s+so|non\s+saprei|boh|mah|dipende|maybe|perhaps|"
     r"not\s+sure|i\s+don['\s]?t\s+know|let\s+me\s+think|possibly"
     r")\b",
     re.IGNORECASE,
@@ -119,15 +115,14 @@ def parse_confirmation_intent(text: str) -> Intent:
             return Intent.AMBIGUOUS
         return Intent.NEGATIVE
 
-    # 4. Evaluate Affirmative Tokens Second
-    if AFFIRMATIVE_PATTERN.search(cleaned):
-        if has_hedging:
-            # Hedging overrides affirmative to AMBIGUOUS unless unequivocal double affirmation is present
-            if DOUBLE_AFFIRMATIVE_PATTERN.search(cleaned):
-                return Intent.AFFIRMATIVE
-            return Intent.AMBIGUOUS
+    # 4. Questions and hedges are never a confirmation (e.g. "Esatto?", "Certo, però aspettiamo").
+    if "?" in cleaned or has_hedging:
+        return Intent.AMBIGUOUS
+
+    # 5. Affirmative only when the whole utterance is a confirmation
+    if AFFIRMATIVE_PATTERN.fullmatch(cleaned) or BARE_SI_PATTERN.fullmatch(cleaned):
         return Intent.AFFIRMATIVE
 
-    # 5. Ambiguous Fallback
+    # 6. Ambiguous Fallback
     return Intent.AMBIGUOUS
 

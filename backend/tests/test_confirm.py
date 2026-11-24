@@ -18,3 +18,29 @@ def test_intent(text, expected):
 def test_no_irrigation_special_case():
     # "annulla" is a plain negative now; the old hardcoded irrigation exception is gone
     assert parse_confirmation_intent("sì, annulla l'irrigazione") is N
+
+
+@pytest.mark.parametrize("text", [
+    "Come si chiama?", "Si può fare dopo?", "Chi si è avvicinato?",
+    "Ok, ma prima dimmi chi c'è", "Certo, però aspettiamo", "Esatto?", "vai avanti a parlare",
+    "sì?", "ok?",
+])
+def test_review_counterexamples_not_affirmative(text):
+    assert parse_confirmation_intent(text) is not A
+
+
+@pytest.mark.parametrize("text", [
+    "si chiude da solo", "ok si", "sì, però dopo", "magari sì", "forse sì confermo",
+    "sì ma aspetta", "confermo, prima però dimmi", "grazie", "sì, apri il garage",
+    "dimmi sì", "ho detto sì?",
+])
+def test_conservative_non_affirmatives(text):
+    assert parse_confirmation_intent(text) is not A
+
+
+@pytest.mark.parametrize("text", [
+    "sì", "Sì.", "si", "si.", "sì, procedi", "va bene, fallo", "confermo", "ok", "Ok!", "si confermo",
+    "si, procedi", "sì confermo", "sì grazie", "certo", "d'accordo", "yes", "go ahead",
+])
+def test_positives(text):
+    assert parse_confirmation_intent(text) is A

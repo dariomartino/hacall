@@ -60,6 +60,9 @@ class HAClient:
     def get_state(self, entity_id: str) -> dict | None:
         return self._states.get(entity_id)
 
+    def all_states(self) -> list[dict]:
+        return list(self._states.values())
+
     async def call_service(self, domain: str, service: str, data: dict) -> None:
         await self._command({"type": "call_service", "domain": domain,
                              "service": service, "service_data": data})

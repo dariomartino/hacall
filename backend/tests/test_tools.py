@@ -11,9 +11,12 @@ from hacall.tools import (
 )
 
 
+KNOWN = ("light.k", "lock.front", "lock.back", "cover.garage")
+
+
 class FakeHA:
     def __init__(self, states=None, fail=None):
-        self.states = states or {}
+        self.states = states if states is not None else {e: {"state": "x", "attributes": {}} for e in KNOWN}
         self.calls = []
         self.fail = fail
 
@@ -305,3 +308,20 @@ async def test_scope_action_with_area_id_rejected():
     scope = CallScope(entities=[], allowed_actions=[AllowedAction("light.turn_on", "light.k", {"area_id": "casa"})])
     with pytest.raises(ValueError):
         ToolPolicy(make_settings(), scope)
+
+
+async def test_unknown_entity_rejected_before_gate(env):
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("lock.unlock", "lock.ghost", {})])
+    llm, ha, gate, events, _, _ = env(scope=scope)
+    args = dict(domain="lock", service="unlock", entity_id="lock.ghost")
+    assert await llm.call("call_service", **args) == {"status": "rejected", "reason": "not_found"}
+    assert not gate.is_pending("lock.unlock:lock.ghost")
+    assert events[-1].status == "rejected" and events[-1].message == "Entità non trovata"
+    assert ha.calls == []
+
+
+async def test_unknown_entity_global_service_rejected(env):
+    llm, ha, _, _, _, _ = env(settings=make_settings(allowed_services=["light.turn_on"]))
+    r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.cucina_guess")
+    assert r == {"status": "rejected", "reason": "not_found"}
+    assert ha.calls == []
