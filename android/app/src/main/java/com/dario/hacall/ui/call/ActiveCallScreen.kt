@@ -61,6 +61,12 @@ fun ActiveCallScreen(
         }
     }
 
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(uiState.callState) {
+        view.keepScreenOn = uiState.callState == CallState.ACTIVE
+        onDispose { view.keepScreenOn = false }
+    }
+
     LaunchedEffect(uiState.finish) {
         if (uiState.finish) onCallEnded()
     }
@@ -395,7 +401,7 @@ fun ActiveCallLayout(
             ) {
                 Icon(
                     imageVector = if (uiState.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                    contentDescription = "Muto",
+                    contentDescription = if (uiState.isMuted) "Riattiva microfono" else "Disattiva microfono",
                     tint = if (uiState.isMuted) Color.Black else Color.White
                 )
             }
@@ -425,7 +431,7 @@ fun ActiveCallLayout(
             ) {
                 Icon(
                     imageVector = if (uiState.isSpeakerphoneOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
-                    contentDescription = "Vivavoce",
+                    contentDescription = if (uiState.isSpeakerphoneOn) "Disattiva vivavoce" else "Attiva vivavoce",
                     tint = Color.White
                 )
             }

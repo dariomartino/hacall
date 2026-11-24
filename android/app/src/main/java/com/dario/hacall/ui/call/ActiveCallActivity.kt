@@ -94,6 +94,8 @@ class ActiveCallActivity : ComponentActivity() {
     private fun handleAnswer(intent: Intent?) {
         if (intent?.action != ACTION_ANSWER_CALL) return
         val callId = intent.getStringExtra(EXTRA_CALL_ID) ?: return
+        // A recreation must not re-answer.
+        setIntent(Intent(intent).setAction(null))
         if (HACallConnectionManager.answeredCall.value?.callId == callId) return // already answered: no second onAnswer
         HACallConnectionManager.answer(
             applicationContext,

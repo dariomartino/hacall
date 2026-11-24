@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -101,7 +102,13 @@ class ActiveCallViewModel(
     private val callEvents: SharedFlow<CallEvent> = HACallConnectionManager.callEvents,
     private val setSpeaker: (Boolean) -> Unit = CallEngineHolder::setSpeaker,
     private val loadPersona: suspend (String?) -> PersonaView = ::defaultLoadPersona,
-    private val closeDelayMs: Long = 2000
+    private val closeDelayMs: Long = 2000,
+    /** Is this call still ringing (Telecom connection or pending fallback ringing)? */
+    private val isRinging: (String) -> Boolean = { id ->
+        HACallConnectionManager.getActiveConnection()?.callId == id ||
+            HACallConnectionManager.callerFor(id) != null ||
+            HACallConnectionManager.answeredCall.value?.callId == id
+    }
 ) : ViewModel() {
 
     private var callToken: String = ""
@@ -143,6 +150,8 @@ class ActiveCallViewModel(
         }
         eventsJob = viewModelScope.launch { callEvents.collect { onCallEvent(it) } }
         if (!isIncoming) startEngineCollection()
+        // An event emitted before collection started would be missed: check the state once.
+        else if (!isRinging(id)) endCall("user")
     }
 
     private fun onCallEvent(e: CallEvent) {
@@ -203,7 +212,8 @@ class ActiveCallViewModel(
     private fun startEngineCollection() {
         engineJob?.cancel()
         engineJob = viewModelScope.launch {
-            engines.filterNotNull().collectLatest { e ->
+            // Only this call's live engine: a previous call's engine may still be held and already ended.
+            engines.filterNotNull().filter { it.callId == _uiState.value.callId && it.ended.value == null }.collectLatest { e ->
                 // Subscribe to events first: they have no replay.
                 launch { e.events.collect { onServerMsg(it) } }
                 launch { e.ready.collect { r -> if (r) onReady() } }

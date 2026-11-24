@@ -56,6 +56,7 @@ class ActiveCallViewModelTest {
     private val events = MutableSharedFlow<CallEvent>(extraBufferCapacity = 16)
     private val speaker = mutableListOf<Boolean>()
     private lateinit var socket: Socket
+    private var ringing = true
 
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
     @After fun tearDown() { Dispatchers.resetMain() }
@@ -65,14 +66,16 @@ class ActiveCallViewModelTest {
         callEvents = events,
         setSpeaker = { speaker += it },
         loadPersona = { PersonaView("Maria", null) },
-        closeDelayMs = 2000
+        closeDelayMs = 2000,
+        isRinging = { ringing }
     )
 
-    private fun TestScope.engine() {
-        val e = CallAudioEngine(backgroundScope, { Socket().also { socket = it } }, Source(), Sink())
-        e.start("https://ha.example.com", "c1", "tok")
+    private fun TestScope.engine(callId: String = "c1"): CallAudioEngine {
+        val e = CallAudioEngine(backgroundScope, { Socket().also { socket = it } }, Source(), Sink(), callId)
+        e.start("https://ha.example.com", callId, "tok")
         runCurrent()
         engines.value = e
+        return e
     }
 
     private fun send(json: String) = socket.listener.onText(json)
@@ -202,5 +205,30 @@ class ActiveCallViewModelTest {
         assertThat(vm.uiState.value.callId).isEqualTo("c2")
         assertThat(vm.uiState.value.title).isEqualTo("B")
         assertThat(vm.uiState.value.callState).isEqualTo(CallState.RINGING)
+    }
+
+    @Test
+    fun staleEndedEngineOfOtherCallIsIgnored() = runTest {
+        engine("old")
+        send("""{"type":"hangup","reason":"completed"}""")
+        runCurrent()
+        val vm = vm()
+        vm.initializeCall("c1", isIncoming = false)
+        runCurrent()
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.ACTIVE)
+        engine("c1")
+        send("""{"type":"ready","call_id":"c1","in_sample_rate":16000,"out_sample_rate":24000}""")
+        runCurrent()
+        assertThat(vm.uiState.value.connected).isTrue()
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.ACTIVE)
+    }
+
+    @Test
+    fun ringingCallAlreadyGoneAtInitFinishes() = runTest {
+        ringing = false
+        val vm = vm()
+        vm.initializeCall("c1", isIncoming = true)
+        runCurrent()
+        assertThat(vm.uiState.value.finish).isTrue()
     }
 }

@@ -162,7 +162,7 @@ class CallAudioService : Service() {
             }
         }
 
-        val e = CallAudioEngine(scope, { url -> WebSocketCallClient(url) }, AudioRecorder(), AudioTrackPlayer())
+        val e = CallAudioEngine(scope, { url -> WebSocketCallClient(url) }, AudioRecorder(), AudioTrackPlayer(), call.callId)
         engine = e
         CallEngineHolder.set(e, connection)
         scope.launch {

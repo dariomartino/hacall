@@ -46,6 +46,8 @@ class CallAudioEngine(
     private val wsFactory: (String) -> CallSocket,
     private val recorder: PcmSource,
     private val player: PcmSink,
+    /** The call this engine serves; lets the UI ignore a stale engine of a previous call. */
+    val callId: String? = null,
 ) {
     private val _events = MutableSharedFlow<ServerMsg>(extraBufferCapacity = 64)
     val events: SharedFlow<ServerMsg> = _events.asSharedFlow()
