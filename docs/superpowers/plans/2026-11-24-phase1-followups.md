@@ -1,0 +1,56 @@
+# Fase 1 — seguiti e decisioni
+
+Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere nelle fasi successive o dopo la prova sul telefono.
+
+## Decisioni prese durante l'implementazione
+
+- Ruling: execution order B1..B10, A1, A5, A2, A3, A4, A6, F — A2/A4 consume A5's PersonaRepository — cost if wrong: none, order only.
+- Ruling: Task F manual steps with Dario are reported, not executed by agents — needs phone/HA — cost: phase acceptance deferred to Dario.
+- Ruling: B1 minors (requires-python <3.13 per global constraints; regenerate empty pairing_code file) folded into B2 dispatch — one-line fixes, avoids extra loop — cost if wrong: none.
+- Ruling: B2 minor replace_personas no-rollback (can wipe personas) folded into B3 dispatch as separate fix commit — data-loss class — cost if wrong: none.
+- B4 dispatched: base 88b2caa, implementer ae539ce1ee27975b2 (sonnet). Ruling: fake_ha.py rewritten as real WS fake server — copied file was in-memory adapter, not a server — cost if wrong: none.
+- Ruling: B5 minors (pytest filterwarnings for Message.token deprecation — keep token, fid is a different ID; pin all direct deps exactly to uv.lock versions per global constraint) folded into B6 dispatch as separate chore commit — cost if wrong: none.
+- Ruling: scope AllowedAction match = service+entity_id, executes AllowedAction.data; global allowed_services passes model data — spec §5.4 says entries are complete calls — cost if wrong: model can't vary params for scope actions until data_schema (later phase).
+- Ruling: end_call handler calls on_end immediately; B8 on_end waits for speech end — keeps tools.py free of pipeline knowledge — cost if wrong: small refactor in B8.
+- Ruling: unpaired turn after any speech start = ineligible (overrides plan "none queued ⇒ starting now") — spec §7 "in dubbio si fallisce chiusi" — cost if wrong: confirmations time out if B8 misses start events; B8 must emit exactly one on_user_turn per start (incl. empty).
+- Ruling: remove bare command verbs (apri/chiudi/spegni/accendi/attiva, turn on/off, open/close it) from AFFIRMATIVE_PATTERN — defense in depth so a command can never self-confirm — cost if wrong: user must say "sì"/"confermo" explicitly (acceptable; spec says explicit confirmation). Folded into B7 dispatch with flaky B4 test fix.
+- Ruling: surplus OpenAI item ⇒ poison ledger (all later turns "") rather than drop — dropping could discard the real item and keep server one — cost if wrong: confirmations impossible for rest of that call (fail closed).
+- Ruling: fold into B9 dispatch — (1) ready timeout 15 s ⇒ hangup ai_unavailable (avoid 5 min dead air); (2) log poison once; (3) API-level test that hangup frame reaches app before close (finish() queues then cancels).
+- Ruling: new endpoint POST /api/calls/{id}/decline {reason: no_answer|rejected} (device auth) — app declines without opening a voice session (WS hangup would start OpenAI pipeline) — A2/A3 must use it instead of WS for no_answer/reject — cost if wrong: one extra endpoint.
+- Ruling: end reason → status map: completed/user/timeout→completed; no_answer→no_answer; dropped→dropped; failed/error→failed; stale rows at startup → failed/restart.
+- Ruling: HAAuthError at startup ⇒ degraded start (not crash) — consistent with runtime and /health ha_connected — cost if wrong: misconfig less visible (logged + health).
+- Ruling: A1 keyset-file finding resolved by verification — security-crypto 1.0.0 keysets live in same prefs file (grepped classes: only *_prefs_key_keyset__/value_keyset__ aliases) — excluding device_secure.xml suffices. A1 fix round 2 re-review a5536e779f223bba2.
+- Ruling: ringing-phase decline (onReject → decline "rejected"; 45 s no-answer → decline "no_answer") moved into A2 (ringing owner) via REST; A3 does NOT implement the no_answer WS hangup — consistent with B9 decline ruling.
+- Fix wave DONE a5274f6,7e4514e,4329454,3df285c (backend 177, android 125). Scoped re-review a83018b5504b0e85e (opus). Ruling: C1 strict — only whole-utterance confirm words confirm; 'sì, apri il garage' asks again — fail closed per spec §7 — cost if wrong: extra confirmation round in live calls.
+- Final: parked — M1 access-log filter sets record.args=None → uvicorn AccessFormatter TypeError on HTTP GET with token= (log line lost, no leak) — Ruling: real, deferred; logging-only — cost if wrong: noisy traceback in add-on log.
+- Final: parked — C2 prompt_states may include non-readable allowed-service-domain entities / forbidden domains if configured — Ruling: real, deferred; operator-configured perimeter — cost if wrong: extra entity states sent to OpenAI.
+- Final: parked — C1 fillers ("sì per favore", "grazie mille", "…", "-") now AMBIGUOUS — Ruling: fail-closed by design — cost if wrong: AI re-asks "Confermi?".
+- Final: parked — HA friendly names unescaped in system prompt (prompt injection via entity names) — Ruling: deferred to phase 2 hardening — cost if wrong: a maliciously named entity could steer the model; gate still requires spoken sì.
+
+## Problemi minori rimandati
+
+- Task B3: minor (deferred): pairing limiter global — attacker can lock out pairing (shortcut comment present)
+- Task B3: minor (deferred): no test documenting removed irrigation exception
+- Task B3: minor (deferred): B2 Store.open executescript non-atomic on crash; is_default unique only per call
+- Task B4: minor (deferred): reconnect-time HAAuthError leaves client silently dead (no exposed terminal state); start() non-auth failure retried in background silently
+- Task B4: minor (deferred): get_states snapshot may overwrite newer events in tiny window; reconnect test timing margin thin; stale reader finally could mark new conn disconnected (unlikely)
+- Task B6: minor (deferred): end_call on_end immediate — B8 must wait for speech end
+- Task B6: minor (deferred): affirmed pending has no expiry until next request; VAD false start without transcript desyncs FIFO (fails closed) — B8 contract
+- Task B6: minor (deferred): TARGET_KEYS check exact-match on operator keys; lambda noqa
+- Task B7: minor (deferred): ha.py merge — removal in subscribe/get_states window leaves ghost entity; older event can overwrite newer snapshot (compare last_updated); add shortcut comment
+- Task B8: minor (deferred): fake LLM uses ExternalUserTurnStrategies not local Silero path — cover in manual smoke; end_call w/o run_llm=False lets model start one more turn; flush may exceed 10 s cap; mute mid-speech holds turn open; _TranscriptTap store error raises pipeline error
+- Task B8: minor (deferred): stray item before own commit could take slot (residual, readiness gate makes unlikely); readiness relies on pipecat private _api_session_ready ordering — re-verify on pipecat upgrade
+- Task B9: minor (deferred): pairing limiter global lockout (documented shortcut)
+- Task B9: minor (deferred): pipecat deprecation TTSTextFrame(aggregated_by) warning in test output → fold into B10
+- Task B10: minor (deferred): README should say openai_api_key required before start; basicConfig INFO noisy libs; docker build unverified (no docker) — verify on HA in Task F
+- Task A5: minor (deferred): destructive migration wipes legacy Trigger/Action/CallRecord tables (legacy, removed in A6 — acceptable); avatars 512px no sampling (ok ≤20); no EXIF on API 26-27; urgentRingtoneUri no UI; camera skipped
+- Task A5: minor (deferred): temp-image promote on Main (small); orphan .tmp.jpg after process kill
+- Task A2: minor (deferred): second fallback call leaves first unresolved (one-call shortcut); stale incoming screen on second ACTION_INCOMING_CALL (onNewIntent) → A4
+- Task A2: minor (deferred): declineAction public mutable (test seam); no test for endActiveCall single-notify with connection; rejectActiveCall/answerActiveCall legacy connection-only helpers remain (A6 cleanup)
+- Task A3: minor (deferred): unbounded downlink channel (latency after stall until clear/turn end); clear vs in-flight write ~40 ms tail; fallback BT routing unverified; OkHttp adapter untested; goodbye tail ~100 ms clipped
+- Task A4: minor (deferred): end-reason race Telecom Disconnected vs engine ended (first wins); persona load failure swallowed; Compose/onNewIntent untested
+- Task A6: minor (deferred): persistent mic-denied card w/ shouldShowRequestPermissionRationale + settings link; history refresh vs loadMore race + dedupe by id; statusLabel raw fallback; HyperOS card on all devices; no personas DAO test
+- Final: parked — M1 access-log filter sets record.args=None → uvicorn AccessFormatter TypeError on HTTP GET with token= (log line lost, no leak) — Ruling: real, deferred; logging-only — cost if wrong: noisy traceback in add-on log.
+- Final: parked — C2 prompt_states may include non-readable allowed-service-domain entities / forbidden domains if configured — Ruling: real, deferred; operator-configured perimeter — cost if wrong: extra entity states sent to OpenAI.
+- Final: parked — C1 fillers ("sì per favore", "grazie mille", "…", "-") now AMBIGUOUS — Ruling: fail-closed by design — cost if wrong: AI re-asks "Confermi?".
+- Final: parked — HA friendly names unescaped in system prompt (prompt injection via entity names) — Ruling: deferred to phase 2 hardening — cost if wrong: a maliciously named entity could steer the model; gate still requires spoken sì.
