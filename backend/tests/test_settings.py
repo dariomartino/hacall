@@ -59,3 +59,10 @@ def test_get_profile(tmp_path):
     assert get_profile(s, None).name == "p"
     with pytest.raises(KeyError):
         get_profile(s, "zzz")
+
+
+def test_empty_pairing_file_regenerated(tmp_path):
+    (tmp_path / "pairing_code").write_text("  \n")
+    code = load_settings(write_options(tmp_path), {}).pairing_code
+    assert len(code) == 8 and code.isdigit()
+    assert (tmp_path / "pairing_code").read_text() == code

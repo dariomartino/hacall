@@ -51,8 +51,9 @@ def load_settings(
     if not opts.get("pairing_code"):
         data_dir = Path(opts.get("data_dir", "/data"))
         f = data_dir / "pairing_code"
-        if f.exists():
-            opts["pairing_code"] = f.read_text().strip()
+        saved = f.read_text().strip() if f.exists() else ""
+        if saved:
+            opts["pairing_code"] = saved
         else:
             opts["pairing_code"] = "".join(secrets.choice("0123456789") for _ in range(8))
             data_dir.mkdir(parents=True, exist_ok=True)

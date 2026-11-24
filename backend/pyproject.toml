@@ -2,7 +2,7 @@
 name = "hacall"
 version = "0.1.0"
 description = "Home Assistant add-on backend for HA Voice Call"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "pipecat-ai[openai,silero,websocket]==1.17.0",
     "fastapi",
