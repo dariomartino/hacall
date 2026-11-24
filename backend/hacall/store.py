@@ -1,0 +1,194 @@
+import time
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Literal
+
+import aiosqlite
+
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+  fcm_token TEXT UNIQUE);
+CREATE TABLE personas (id TEXT PRIMARY KEY, device_id INTEGER NOT NULL, name TEXT NOT NULL,
+  ai_name TEXT NOT NULL, tone TEXT NOT NULL, voice_profile TEXT, is_default INTEGER NOT NULL);
+CREATE TABLE calls (call_id TEXT PRIMARY KEY, title TEXT, context TEXT, persona_id TEXT,
+  voice_profile TEXT, status TEXT NOT NULL, call_token_hash TEXT, token_expires_at REAL,
+  token_used INTEGER NOT NULL, created_at REAL NOT NULL, answered_at REAL, ended_at REAL,
+  end_reason TEXT);
+CREATE TABLE transcript (id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, role TEXT NOT NULL,
+  text TEXT NOT NULL, ts REAL NOT NULL);
+CREATE TABLE actions (id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, service TEXT NOT NULL,
+  entity_id TEXT, status TEXT NOT NULL, message TEXT, ts REAL NOT NULL);
+"""
+
+
+@dataclass
+class Device:
+    id: int
+    name: str
+    key_hash: str
+    fcm_token: str | None
+
+
+@dataclass
+class Persona:
+    id: str
+    name: str
+    ai_name: str
+    tone: Literal["informale", "formale"]
+    voice_profile: str | None
+    is_default: bool
+
+
+@dataclass
+class CallRecord:
+    call_id: str
+    title: str
+    context: str
+    persona_id: str | None
+    voice_profile: str | None
+    status: Literal["ringing", "active", "completed", "no_answer", "rejected", "dropped", "failed"]
+    call_token_hash: str
+    token_expires_at: float
+    token_used: bool
+    created_at: float
+    answered_at: float | None
+    ended_at: float | None
+    end_reason: str | None
+
+
+@dataclass
+class TranscriptLine:
+    role: str
+    text: str
+    ts: float
+
+
+@dataclass
+class ActionLine:
+    service: str
+    entity_id: str
+    status: str
+    message: str
+    ts: float
+
+
+_CALL_FIELDS = [f.name for f in fields(CallRecord)]
+_UPDATABLE = set(_CALL_FIELDS) - {"call_id"}
+
+
+def _call(r) -> CallRecord:
+    return CallRecord(**{**dict(r), "token_used": bool(r["token_used"])})
+
+
+class Store:
+    def __init__(self, db: aiosqlite.Connection):
+        self._db = db
+        db.row_factory = aiosqlite.Row
+
+    @classmethod
+    async def open(cls, path: Path) -> "Store":
+        db = await aiosqlite.connect(path)
+        self = cls(db)
+        version = (await (await db.execute("PRAGMA user_version")).fetchone())[0]
+        if version == 0:
+            await db.executescript(SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};")
+        await db.commit()
+        return self
+
+    async def close(self):
+        await self._db.close()
+
+    async def _one(self, sql, *args):
+        return await (await self._db.execute(sql, args)).fetchone()
+
+    async def _all(self, sql, *args):
+        return await (await self._db.execute(sql, args)).fetchall()
+
+    async def _run(self, sql, *args):
+        cur = await self._db.execute(sql, args)
+        await self._db.commit()
+        return cur
+
+    # devices
+    async def add_device(self, name: str, key_hash: str) -> int:
+        return (await self._run("INSERT INTO devices (name, key_hash) VALUES (?, ?)", name, key_hash)).lastrowid
+
+    async def get_device_by_key_hash(self, key_hash: str) -> Device | None:
+        r = await self._one("SELECT * FROM devices WHERE key_hash = ?", key_hash)
+        return Device(**dict(r)) if r else None
+
+    async def set_fcm_token(self, device_id: int, token: str):
+        await self._db.execute("UPDATE devices SET fcm_token = NULL WHERE fcm_token = ?", (token,))
+        await self._db.execute("UPDATE devices SET fcm_token = ? WHERE id = ?", (token, device_id))
+        await self._db.commit()
+
+    async def fcm_tokens(self) -> list[str]:
+        return [r[0] for r in await self._all("SELECT fcm_token FROM devices WHERE fcm_token IS NOT NULL ORDER BY id")]
+
+    async def drop_fcm_token(self, token: str):
+        await self._run("UPDATE devices SET fcm_token = NULL WHERE fcm_token = ?", token)
+
+    # personas
+    async def replace_personas(self, device_id: int, personas: list[Persona]):
+        if sum(p.is_default for p in personas) > 1:
+            raise ValueError("more than one default persona")
+        await self._db.execute("DELETE FROM personas WHERE device_id = ?", (device_id,))
+        await self._db.executemany(
+            "INSERT INTO personas VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(p.id, device_id, p.name, p.ai_name, p.tone, p.voice_profile, int(p.is_default)) for p in personas],
+        )
+        await self._db.commit()
+
+    @staticmethod
+    def _persona(r) -> Persona | None:
+        if not r:
+            return None
+        d = dict(r)
+        d.pop("device_id")
+        return Persona(**{**d, "is_default": bool(d["is_default"])})
+
+    async def get_persona(self, persona_id: str) -> Persona | None:
+        return self._persona(await self._one("SELECT * FROM personas WHERE id = ?", persona_id))
+
+    async def default_persona(self) -> Persona | None:
+        return self._persona(await self._one("SELECT * FROM personas WHERE is_default = 1 LIMIT 1"))
+
+    # calls
+    async def create_call(self, call: CallRecord):
+        cols = ", ".join(_CALL_FIELDS)
+        marks = ", ".join("?" * len(_CALL_FIELDS))
+        await self._run(f"INSERT INTO calls ({cols}) VALUES ({marks})", *asdict(call).values())
+
+    async def update_call(self, call_id: str, **f):
+        if bad := set(f) - _UPDATABLE:
+            raise ValueError(f"unknown call fields: {sorted(bad)}")
+        if f:  # keys are whitelisted above
+            sets = ", ".join(f"{k} = ?" for k in f)
+            await self._run(f"UPDATE calls SET {sets} WHERE call_id = ?", *f.values(), call_id)
+
+    async def get_call(self, call_id: str) -> CallRecord | None:
+        r = await self._one("SELECT * FROM calls WHERE call_id = ?", call_id)
+        return _call(r) if r else None
+
+    async def list_calls(self, limit: int, offset: int) -> list[CallRecord]:
+        rows = await self._all("SELECT * FROM calls ORDER BY created_at DESC LIMIT ? OFFSET ?", limit, offset)
+        return [_call(r) for r in rows]
+
+    # transcript / actions
+    async def add_transcript(self, call_id: str, role: str, text: str):
+        await self._run("INSERT INTO transcript (call_id, role, text, ts) VALUES (?, ?, ?, ?)",
+                        call_id, role, text, time.time())
+
+    async def transcript(self, call_id: str) -> list[TranscriptLine]:
+        rows = await self._all("SELECT role, text, ts FROM transcript WHERE call_id = ? ORDER BY id", call_id)
+        return [TranscriptLine(**dict(r)) for r in rows]
+
+    async def add_action(self, call_id: str, service: str, entity_id: str, status: str, message: str):
+        await self._run("INSERT INTO actions (call_id, service, entity_id, status, message, ts) VALUES (?, ?, ?, ?, ?, ?)",
+                        call_id, service, entity_id, status, message, time.time())
+
+    async def actions(self, call_id: str) -> list[ActionLine]:
+        rows = await self._all(
+            "SELECT service, entity_id, status, message, ts FROM actions WHERE call_id = ? ORDER BY id", call_id)
+        return [ActionLine(**dict(r)) for r in rows]
