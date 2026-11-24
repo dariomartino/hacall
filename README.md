@@ -7,7 +7,7 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 1. Copia la cartella `backend/` in `/addons/ha_voice_call` sul tuo Home Assistant (via Samba: share `addons`, oppure via SSH). Il contenuto di `backend/` deve stare direttamente dentro `ha_voice_call` (lì ci sono `config.yaml` e `Dockerfile`). Non copiare `.venv`.
 2. In Home Assistant: Impostazioni → Add-on → Add-on Store → ⋮ (in alto a destra) → **Controlla aggiornamenti**.
 3. In fondo alla pagina compare "Add-on locali" → **HA Voice Call** → Installa. Il primo build scarica le dipendenze e richiede qualche minuto.
-4. Compila le opzioni (sotto), poi Avvia.
+4. Compila le opzioni (sotto), poi Avvia. `openai_api_key` va inserita prima dell'avvio: se è vuota Home Assistant rifiuta di avviare l'add-on.
 
 ## Opzioni
 
