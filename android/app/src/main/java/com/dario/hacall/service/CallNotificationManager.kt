@@ -7,18 +7,34 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
 import com.dario.hacall.R
 import com.dario.hacall.ui.call.ActiveCallActivity
 
 class CallNotificationManager private constructor(private val context: Context) {
 
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    private val vibrator = context.getSystemService(Vibrator::class.java)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var player: MediaPlayer? = null
+    @Volatile private var ringingCallId: String? = null
 
     companion object {
-        const val CHANNEL_ID_INCOMING = "ha_incoming_calls"
+        private const val TAG = "HACallNotif"
+        private const val LEGACY_CHANNEL_ID_INCOMING = "ha_incoming_calls"
+        const val CHANNEL_ID_INCOMING = "ha_incoming_ring"
         const val CHANNEL_ID_ACTIVE = "ha_active_calls"
         const val CHANNEL_ID_MISSED = "ha_missed_calls"
 
@@ -35,21 +51,16 @@ class CallNotificationManager private constructor(private val context: Context) 
 
     fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager != null) {
-            val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-
+            // Channel sound is fixed at creation; the per-persona ringtone is played by startRinging().
+            notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_ID_INCOMING)
             val incomingChannel = NotificationChannel(
                 CHANNEL_ID_INCOMING,
                 context.getString(R.string.channel_incoming_call),
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = context.getString(R.string.channel_incoming_call_desc)
-                setSound(ringtoneUri, audioAttributes)
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 1000, 1000, 1000, 1000)
+                setSound(null, null)
+                enableVibration(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
 
@@ -74,16 +85,15 @@ class CallNotificationManager private constructor(private val context: Context) 
         }
     }
 
-    fun showIncomingCallNotification(callId: String, title: String, prompt: String, priority: String) {
+    /** Ringing notification (CallStyle with persona name/photo) plus the persona ringtone. */
+    fun showIncomingCallNotification(call: IncomingCall, caller: CallerInfo?) {
+        val callId = call.callId
         val fullScreenIntent = Intent(context, ActiveCallActivity::class.java).apply {
             action = ActiveCallActivity.ACTION_INCOMING_CALL
             putExtra(HACallConnectionService.EXTRA_CALL_ID, callId)
-            putExtra(HACallConnectionService.EXTRA_TITLE, title)
-            putExtra(HACallConnectionService.EXTRA_PROMPT, prompt)
-            putExtra(HACallConnectionService.EXTRA_PRIORITY, priority)
+            putExtra(HACallConnectionService.EXTRA_TITLE, call.title)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-
         val fullScreenPendingIntent = PendingIntent.getActivity(
             context,
             callId.hashCode(),
@@ -91,10 +101,13 @@ class CallNotificationManager private constructor(private val context: Context) 
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Answer intent
+        // An activity, not a receiver: Android 12+ blocks activity starts from notification trampolines.
         val answerIntent = Intent(context, ActiveCallActivity::class.java).apply {
             action = ActiveCallActivity.ACTION_ANSWER_CALL
             putExtra(HACallConnectionService.EXTRA_CALL_ID, callId)
+            putExtra(HACallConnectionService.EXTRA_CALL_TOKEN, call.callToken)
+            putExtra(HACallConnectionService.EXTRA_PERSONA_ID, call.personaId)
+            putExtra(HACallConnectionService.EXTRA_TITLE, call.title)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         val answerPendingIntent = PendingIntent.getActivity(
@@ -104,7 +117,6 @@ class CallNotificationManager private constructor(private val context: Context) 
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Reject intent
         val rejectIntent = Intent(context, CallActionReceiver::class.java).apply {
             action = CallActionReceiver.ACTION_REJECT_CALL
             putExtra(HACallConnectionService.EXTRA_CALL_ID, callId)
@@ -116,27 +128,95 @@ class CallNotificationManager private constructor(private val context: Context) 
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val person = Person.Builder()
+            .setName(caller?.name ?: call.title)
+            .setImportant(true)
+            .apply { caller?.avatar?.let { setIcon(IconCompat.createWithBitmap(it)) } }
+            .build()
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID_INCOMING)
             .setSmallIcon(R.drawable.ic_call)
-            .setContentTitle(title)
-            .setContentText(prompt.ifEmpty { "Chiamata vocale Home Assistant" })
+            .setContentText(call.title)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, rejectPendingIntent, answerPendingIntent))
+            .addPerson(person)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
+            .setTimeoutAfter(RINGING_TIMEOUT_MS)
             .setFullScreenIntent(fullScreenPendingIntent, true)
-            .addAction(R.drawable.ic_call_end, context.getString(R.string.action_reject), rejectPendingIntent)
-            .addAction(R.drawable.ic_call, context.getString(R.string.action_answer), answerPendingIntent)
             .build()
 
-        val notificationId = NOTIFICATION_ID_INCOMING_BASE + (kotlin.math.abs(callId.hashCode()) % 1000)
-        notificationManager?.notify(notificationId, notification)
+        notificationManager?.notify(incomingNotificationId(callId), notification)
+        startRinging(callId, caller?.ringtoneUri, caller?.vibrate ?: true)
+        mainHandler.postDelayed({ onRingingTimeout(call) }, RINGING_TIMEOUT_MS)
+    }
+
+    /** Covers the fallback path (no Telecom connection); with a connection its own timeout fires first. */
+    private fun onRingingTimeout(call: IncomingCall) {
+        if (ringingCallId != call.callId) return
+        cancelRingingNotification(call.callId)
+        if (HACallConnectionManager.getActiveConnection()?.callId != call.callId) {
+            HACallConnectionManager.decline(call.callId, "no_answer")
+            showMissedCallNotification(call.callId, call.title, "Nessuna risposta")
+        }
     }
 
     fun cancelRingingNotification(callId: String) {
-        val notificationId = NOTIFICATION_ID_INCOMING_BASE + (kotlin.math.abs(callId.hashCode()) % 1000)
-        notificationManager?.cancel(notificationId)
+        notificationManager?.cancel(incomingNotificationId(callId))
+        if (ringingCallId == callId) silenceRinging()
+    }
+
+    private fun incomingNotificationId(callId: String) =
+        NOTIFICATION_ID_INCOMING_BASE + (kotlin.math.abs(callId.hashCode()) % 1000)
+
+    @Synchronized
+    private fun startRinging(callId: String, ringtoneUri: String?, vibrate: Boolean) {
+        silenceRinging()
+        ringingCallId = callId
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mode = am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        if (mode == AudioManager.RINGER_MODE_NORMAL) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            // Persona ringtone first; the system default if it is missing or unreadable.
+            val candidates = listOfNotNull(
+                ringtoneUri?.let(Uri::parse),
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            )
+            for (uri in candidates) {
+                val mp = MediaPlayer()
+                try {
+                    mp.setAudioAttributes(attrs)
+                    mp.setDataSource(context, uri)
+                    mp.isLooping = true
+                    mp.prepare()
+                    mp.start()
+                    player = mp
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, "cannot play ringtone $uri", e)
+                    mp.release()
+                }
+            }
+        }
+        if (vibrate && mode != AudioManager.RINGER_MODE_SILENT) {
+            vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 1000, 1000), 0))
+        }
+    }
+
+    @Synchronized
+    fun silenceRinging() {
+        ringingCallId = null
+        player?.let {
+            try { it.stop() } catch (e: IllegalStateException) { /* never started */ }
+            it.release()
+        }
+        player = null
+        vibrator?.cancel()
     }
 
     fun startActiveCallForeground(callId: String, title: String) {
@@ -173,10 +253,6 @@ class CallNotificationManager private constructor(private val context: Context) 
 
     fun cancelActiveCallForeground() {
         notificationManager?.cancel(NOTIFICATION_ID_ACTIVE)
-    }
-
-    fun silenceRinging() {
-        // Silences ringing audio if needed
     }
 
     fun showMissedCallNotification(callId: String, title: String, reason: String) {

@@ -16,11 +16,11 @@ class HACallConnectionService : ConnectionService() {
     companion object {
         const val ACCOUNT_ID = "ha_voice_call_account"
         const val EXTRA_CALL_ID = "call_id"
-        const val EXTRA_RULE_ID = "rule_id"
+        const val EXTRA_CALL_TOKEN = "call_token"
         const val EXTRA_TITLE = "title"
-        const val EXTRA_PROMPT = "prompt"
-        const val EXTRA_PRIORITY = "priority"
-        const val EXTRA_TIMESTAMP = "timestamp"
+        const val EXTRA_PERSONA_ID = "persona_id"
+        const val EXTRA_LEVEL = "level"
+        const val EXTRA_CALLER_NAME = "caller_name"
 
         fun getPhoneAccountHandle(context: Context): PhoneAccountHandle {
             return PhoneAccountHandle(
@@ -53,25 +53,25 @@ class HACallConnectionService : ConnectionService() {
         val callId = extras.getString(EXTRA_CALL_ID) ?: return Connection.createFailedConnection(
             DisconnectCause(DisconnectCause.ERROR, "Missing call_id")
         )
+        val callToken = extras.getString(EXTRA_CALL_TOKEN) ?: return Connection.createFailedConnection(
+            DisconnectCause(DisconnectCause.ERROR, "Missing call_token")
+        )
         val title = extras.getString(EXTRA_TITLE) ?: "Home Assistant"
-        val prompt = extras.getString(EXTRA_PROMPT) ?: ""
-        val priority = extras.getString(EXTRA_PRIORITY) ?: "high"
-        val ruleId = extras.getString(EXTRA_RULE_ID)
 
         val connection = HACallConnection(applicationContext, isIncoming = true).apply {
             this.callId = callId
-            this.ruleId = ruleId
+            this.callToken = callToken
             this.title = title
-            this.prompt = prompt
-            this.priority = priority
+            this.personaId = extras.getString(EXTRA_PERSONA_ID)
+            this.level = extras.getString(EXTRA_LEVEL).orEmpty()
 
             setAddress(Uri.fromParts(PhoneAccount.SCHEME_SIP, "assistant@homeassistant.local", null), TelecomManager.PRESENTATION_ALLOWED)
-            setCallerDisplayName(title, TelecomManager.PRESENTATION_ALLOWED)
+            setCallerDisplayName(extras.getString(EXTRA_CALLER_NAME) ?: title, TelecomManager.PRESENTATION_ALLOWED)
             connectionCapabilities = Connection.CAPABILITY_MUTE or Connection.CAPABILITY_HOLD or Connection.CAPABILITY_SUPPORT_HOLD
             connectionProperties = Connection.PROPERTY_SELF_MANAGED
             audioModeIsVoip = true
-            setExtras(extras)
             setRinging()
+            startRingingTimeout()
         }
 
         HACallConnectionManager.setActiveConnection(connection)

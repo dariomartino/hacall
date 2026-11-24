@@ -25,7 +25,10 @@ class CallActionReceiver : BroadcastReceiver() {
                 if (conn != null && conn.callId == callId) {
                     conn.onReject()
                 } else {
+                    // Fallback notification without a Telecom connection.
                     CallNotificationManager.getInstance(context).cancelRingingNotification(callId)
+                    val pending = goAsync()
+                    HACallConnectionManager.decline(callId, "rejected").invokeOnCompletion { pending.finish() }
                 }
             }
             ACTION_HANGUP_CALL -> {

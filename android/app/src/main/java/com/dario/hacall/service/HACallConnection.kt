@@ -5,12 +5,16 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.telecom.CallAudioState
 import android.telecom.Connection
 import android.telecom.DisconnectCause
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+const val RINGING_TIMEOUT_MS = 45_000L
 
 enum class CallState {
     IDLE, RINGING, DIALING, ACTIVE, ON_HOLD, DISCONNECTED
@@ -22,10 +26,10 @@ class HACallConnection(
 ) : Connection() {
 
     var callId: String = ""
-    var ruleId: String? = null
+    var callToken: String = ""
     var title: String = ""
-    var prompt: String = ""
-    var priority: String = "medium"
+    var personaId: String? = null
+    var level: String = ""
 
     constructor(callId: String, ruleTitle: String, isIncoming: Boolean = true) : this(null, isIncoming) {
         this.callId = callId
@@ -38,17 +42,36 @@ class HACallConnection(
     private val audioManager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
 
+    private val handler = Handler(Looper.getMainLooper())
+    private val noAnswerTimeout = Runnable { onNoAnswer() }
+
     init {
         audioModeIsVoip = true
+    }
+
+    /** Declines with "no_answer" if still ringing after [RINGING_TIMEOUT_MS]. */
+    fun startRingingTimeout() {
+        handler.postDelayed(noAnswerTimeout, RINGING_TIMEOUT_MS)
+    }
+
+    private fun onNoAnswer() {
+        if (state != STATE_RINGING) return
+        setDisconnected(DisconnectCause(DisconnectCause.MISSED, "Nessuna risposta"))
+        _stateFlow.value = CallState.DISCONNECTED
+        context?.let { ctx ->
+            CallNotificationManager.getInstance(ctx).cancelRingingNotification(callId)
+            CallNotificationManager.getInstance(ctx).showMissedCallNotification(callId, title, "Nessuna risposta")
+        }
+        HACallConnectionManager.decline(callId, "no_answer")
+        HACallConnectionManager.notifyCallDisconnected(callId)
+        destroy()
     }
 
     override fun onShowIncomingCallUi() {
         context?.let {
             CallNotificationManager.getInstance(it).showIncomingCallNotification(
-                callId = callId,
-                title = title,
-                prompt = prompt,
-                priority = priority
+                IncomingCall(callId, callToken, title, personaId, level, System.currentTimeMillis()),
+                HACallConnectionManager.callerFor(callId)
             )
         }
     }
@@ -58,6 +81,7 @@ class HACallConnection(
     }
 
     override fun onAnswer() {
+        handler.removeCallbacks(noAnswerTimeout)
         setActive()
         _stateFlow.value = CallState.ACTIVE
         acquireAudioFocus()
@@ -65,21 +89,28 @@ class HACallConnection(
             CallNotificationManager.getInstance(ctx).cancelRingingNotification(callId)
             CallNotificationManager.getInstance(ctx).startActiveCallForeground(callId, title)
         }
+        HACallConnectionManager.markAnswered(AnsweredCall(callId, callToken, personaId, title))
         HACallConnectionManager.notifyCallAnswered(callId)
     }
 
     override fun onReject() {
+        handler.removeCallbacks(noAnswerTimeout)
         setDisconnected(DisconnectCause(DisconnectCause.REJECTED, "Chiamata rifiutata dall'utente"))
         _stateFlow.value = CallState.DISCONNECTED
         releaseAudioFocus()
         context?.let { ctx ->
             CallNotificationManager.getInstance(ctx).cancelRingingNotification(callId)
         }
+        HACallConnectionManager.decline(callId, "rejected")
         HACallConnectionManager.notifyCallRejected(callId)
         destroy()
     }
 
     override fun onDisconnect() {
+        handler.removeCallbacks(noAnswerTimeout)
+        // Ended by the system while still ringing: tell the backend so it does not wait 60 s.
+        if (state == STATE_RINGING) HACallConnectionManager.decline(callId, "rejected")
+        context?.let { CallNotificationManager.getInstance(it).cancelRingingNotification(callId) }
         setDisconnected(DisconnectCause(DisconnectCause.LOCAL, "Chiamata terminata"))
         _stateFlow.value = CallState.DISCONNECTED
         releaseAudioFocus()

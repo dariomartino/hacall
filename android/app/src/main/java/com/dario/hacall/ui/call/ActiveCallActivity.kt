@@ -1,9 +1,13 @@
 package com.dario.hacall.ui.call
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.dario.hacall.service.AnsweredCall
+import com.dario.hacall.service.HACallConnectionManager
+import com.dario.hacall.service.HACallConnectionService
 import com.dario.hacall.ui.theme.HACallTheme
 import java.util.UUID
 
@@ -40,6 +44,7 @@ class ActiveCallActivity : ComponentActivity() {
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Chiamata Assistente HA"
         val prompt = intent?.getStringExtra(EXTRA_PROMPT) ?: ""
         val isIncoming = intent?.action == ACTION_INCOMING_CALL
+        handleAnswer(intent)
 
         setContent {
             HACallTheme(darkTheme = true) {
@@ -52,5 +57,25 @@ class ActiveCallActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    // singleTop: the notification's Rispondi may arrive while the full-screen ringing UI is open.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleAnswer(intent)
+    }
+
+    private fun handleAnswer(intent: Intent?) {
+        if (intent?.action != ACTION_ANSWER_CALL) return
+        val callId = intent.getStringExtra(EXTRA_CALL_ID) ?: return
+        HACallConnectionManager.answer(
+            applicationContext,
+            AnsweredCall(
+                callId = callId,
+                callToken = intent.getStringExtra(HACallConnectionService.EXTRA_CALL_TOKEN).orEmpty(),
+                personaId = intent.getStringExtra(HACallConnectionService.EXTRA_PERSONA_ID),
+                title = intent.getStringExtra(EXTRA_TITLE) ?: "Home Assistant"
+            )
+        )
     }
 }

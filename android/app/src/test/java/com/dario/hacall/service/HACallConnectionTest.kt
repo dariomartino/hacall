@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -62,6 +63,39 @@ class HACallConnectionTest {
         assertThat(connection.state).isEqualTo(Connection.STATE_DISCONNECTED)
         assertThat(connection.stateFlow.value).isEqualTo(CallState.DISCONNECTED)
         assertThat(connection.disconnectCause.code).isEqualTo(DisconnectCause.REJECTED)
+    }
+
+    @Test
+    fun ringingTimeoutDisconnectsAsMissed() {
+        val connection = HACallConnection(callId = "call-timeout-1", ruleTitle = "Allarme")
+        connection.setRinging()
+        connection.startRingingTimeout()
+
+        ShadowLooper.idleMainLooper(RINGING_TIMEOUT_MS - 1, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertThat(connection.state).isEqualTo(Connection.STATE_RINGING)
+
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertThat(connection.state).isEqualTo(Connection.STATE_DISCONNECTED)
+        assertThat(connection.disconnectCause.code).isEqualTo(DisconnectCause.MISSED)
+    }
+
+    @Test
+    fun answerCancelsTimeoutAndExposesAnsweredCall() {
+        val connection = HACallConnection(callId = "call-ans-1", ruleTitle = "Clima").apply {
+            callToken = "tok-1"
+            personaId = "nonna"
+        }
+        connection.setRinging()
+        connection.startRingingTimeout()
+        connection.onAnswer()
+
+        assertThat(HACallConnectionManager.answeredCall.value)
+            .isEqualTo(AnsweredCall("call-ans-1", "tok-1", "nonna", "Clima"))
+        ShadowLooper.idleMainLooper(RINGING_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertThat(connection.state).isEqualTo(Connection.STATE_ACTIVE)
+
+        connection.onDisconnect()
+        assertThat(HACallConnectionManager.answeredCall.value).isNull()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

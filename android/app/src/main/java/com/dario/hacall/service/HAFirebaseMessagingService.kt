@@ -1,13 +1,20 @@
 package com.dario.hacall.service
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.telecom.TelecomManager
+import android.util.Log
 import androidx.core.app.ActivityCompat
 import com.dario.hacall.HACallApp
+import com.dario.hacall.data.persona.PersonaEntity
+import com.dario.hacall.data.persona.computeSampleSize
 import com.dario.hacall.network.BackendApi
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -15,51 +22,63 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
-data class IncomingCallPayload(
+data class IncomingCall(
     val callId: String,
-    val ruleId: String?,
+    val callToken: String,
     val title: String,
-    val prompt: String,
-    val priority: String,
-    val timestamp: Long
+    val personaId: String?,
+    val level: String,
+    val ts: Long
 )
+
+const val MAX_CALL_AGE_MS = 45_000L
+const val MAX_CLOCK_SKEW_MS = 60_000L
+
+/** Thread-safe LRU of recently seen call ids: FCM may deliver the same push twice. */
+class RecentCallIds(private val capacity: Int = 50) {
+    private val ids = object : LinkedHashMap<String, Unit>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?) = size > capacity
+    }
+
+    /** Records [id]; true if it was not already among the recent ids. */
+    @Synchronized
+    fun add(id: String): Boolean = ids.put(id, Unit) == null
+}
+
+/** Null for other push types, missing fields, stale/future ts, or an already seen call id. */
+fun parseIncomingCall(data: Map<String, String>, now: Long, seen: RecentCallIds): IncomingCall? {
+    if (data["type"] != "incoming_call") return null
+    val callId = data["call_id"]?.takeIf { it.isNotBlank() } ?: return null
+    val callToken = data["call_token"]?.takeIf { it.isNotBlank() } ?: return null
+    val ts = data["ts"]?.toLongOrNull() ?: return null
+    if (now - ts > MAX_CALL_AGE_MS || ts - now > MAX_CLOCK_SKEW_MS) return null
+    if (!seen.add(callId)) return null
+    return IncomingCall(
+        callId = callId,
+        callToken = callToken,
+        title = data["title"]?.takeIf { it.isNotBlank() } ?: "Home Assistant",
+        personaId = data["persona_id"]?.takeIf { it.isNotBlank() },
+        level = data["level"].orEmpty(),
+        ts = ts
+    )
+}
+
+/** Ringtone URI for this call; null means the system default ringtone. */
+fun chooseRingtone(persona: PersonaEntity?, level: String): String? {
+    if (level == "urgente") persona?.urgentRingtoneUri?.takeIf { it.isNotBlank() }?.let { return it }
+    return persona?.ringtoneUri?.takeIf { it.isNotBlank() }
+}
 
 class HAFirebaseMessagingService : FirebaseMessagingService() {
 
     companion object {
-        const val MAX_STALE_CALL_AGE_MS = 45_000L
-
-        fun parseIncomingCallData(
-            data: Map<String, String>,
-            currentTime: Long = System.currentTimeMillis()
-        ): IncomingCallPayload? {
-            if (data.isEmpty() || data["type"] != "incoming_call") {
-                return null
-            }
-            val callId = data["call_id"] ?: return null
-            val ruleId = data["rule_id"]
-            val title = data["title"] ?: "Home Assistant"
-            val prompt = data["prompt"] ?: ""
-            val priority = data["priority"] ?: "high"
-            val timestampStr = data["timestamp"] ?: currentTime.toString()
-            val timestamp = timestampStr.toLongOrNull() ?: currentTime
-
-            // Discard stale incoming calls older than 45 seconds
-            if (currentTime - timestamp > MAX_STALE_CALL_AGE_MS) {
-                return null
-            }
-
-            return IncomingCallPayload(
-                callId = callId,
-                ruleId = ruleId,
-                title = title,
-                prompt = prompt,
-                priority = priority,
-                timestamp = timestamp
-            )
-        }
+        private const val TAG = "HAFcm"
+        private const val AVATAR_PX = 256
+        private val recentCallIds = RecentCallIds()
     }
 
     override fun onNewToken(token: String) {
@@ -80,41 +99,84 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
 
-        val payload = parseIncomingCallData(remoteMessage.data) ?: return
+        val call = parseIncomingCall(remoteMessage.data, System.currentTimeMillis(), recentCallIds) ?: return
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val wakeLock = powerManager?.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "hacall:fcm_wake_lock"
-        )
-        wakeLock?.acquire(10_000L) // 10 seconds timeout
+        val wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hacall:fcm_wake_lock")
+        wakeLock?.acquire(10_000L)
 
         try {
-            val telecomManager = getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-            val handle = HACallConnectionService.getPhoneAccountHandle(applicationContext)
+            val caller = resolveCaller(call)
+            HACallConnectionManager.pendingCaller = caller
+            if (!canPostRingingUi(call, caller)) return
+            CallNotificationManager.getInstance(applicationContext).showIncomingCallNotification(call, caller)
+        } finally {
+            if (wakeLock?.isHeld == true) wakeLock.release()
+        }
+    }
 
+    /** Hands the call to Telecom; false means it did and Telecom owns the ringing UI. */
+    private fun canPostRingingUi(call: IncomingCall, caller: CallerInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm?.canUseFullScreenIntent() == false) Log.w(TAG, "USE_FULL_SCREEN_INTENT not granted: ringing UI may not show on lock screen")
+        }
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.MANAGE_OWN_CALLS) != PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
+        return try {
+            val telecomManager = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            val handle = HACallConnectionService.getPhoneAccountHandle(applicationContext)
             val extras = Bundle().apply {
-                putString(HACallConnectionService.EXTRA_CALL_ID, payload.callId)
-                putString(HACallConnectionService.EXTRA_RULE_ID, payload.ruleId)
-                putString(HACallConnectionService.EXTRA_TITLE, payload.title)
-                putString(HACallConnectionService.EXTRA_PROMPT, payload.prompt)
-                putString(HACallConnectionService.EXTRA_PRIORITY, payload.priority)
-                putLong(HACallConnectionService.EXTRA_TIMESTAMP, payload.timestamp)
+                putString(HACallConnectionService.EXTRA_CALL_ID, call.callId)
+                putString(HACallConnectionService.EXTRA_CALL_TOKEN, call.callToken)
+                putString(HACallConnectionService.EXTRA_TITLE, call.title)
+                putString(HACallConnectionService.EXTRA_PERSONA_ID, call.personaId)
+                putString(HACallConnectionService.EXTRA_LEVEL, call.level)
+                putString(HACallConnectionService.EXTRA_CALLER_NAME, caller.name)
                 putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
             }
-
-            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.MANAGE_OWN_CALLS) == PackageManager.PERMISSION_GRANTED) {
-                telecomManager?.addNewIncomingCall(handle, extras)
-            } else {
-                // Fallback directly to full screen notification
-                CallNotificationManager.getInstance(applicationContext).showIncomingCallNotification(
-                    payload.callId, payload.title, payload.prompt, payload.priority
-                )
-            }
-        } finally {
-            if (wakeLock?.isHeld == true) {
-                wakeLock.release()
-            }
+            telecomManager.addNewIncomingCall(handle, extras)
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "addNewIncomingCall failed, using full-screen notification", e)
+            true
         }
+    }
+
+    /** Persona name/photo/ringtone; on timeout or error falls back to the title and the system ringtone. */
+    private fun resolveCaller(call: IncomingCall): CallerInfo {
+        val found: Pair<PersonaEntity, Bitmap?>? = try {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(2_000) {
+                    val p = HACallApp.personaRepository.forCall(call.personaId)
+                    p to p.imagePath?.let { decodeAvatar(it) }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "persona lookup failed", e)
+            null
+        }
+        if (found == null) Log.w(TAG, "persona lookup timed out or failed for ${call.callId}")
+        val persona = found?.first
+        return CallerInfo(
+            callId = call.callId,
+            name = persona?.name ?: call.title,
+            avatar = found?.second,
+            ringtoneUri = chooseRingtone(persona, call.level),
+            vibrate = persona?.vibrate ?: true
+        )
+    }
+
+    private fun decodeAvatar(path: String): Bitmap? = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, AVATAR_PX)
+        }
+        BitmapFactory.decodeFile(path, opts)
+    } catch (e: Exception) {
+        Log.w(TAG, "avatar decode failed", e)
+        null
     }
 }
