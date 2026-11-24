@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -46,7 +48,15 @@ object CallEngineHolder {
     fun setSpeaker(on: Boolean) {
         val conn = HACallConnectionManager.activeConnection.value
         if (conn != null && conn.state == Connection.STATE_ACTIVE) {
-            conn.setAudioRoute(if (on) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+            @Suppress("DEPRECATION") // getCallAudioState: the replacement needs API 34
+            val bluetooth = (conn.callAudioState?.supportedRouteMask ?: 0) and CallAudioState.ROUTE_BLUETOOTH != 0
+            conn.setAudioRoute(
+                when {
+                    on -> CallAudioState.ROUTE_SPEAKER
+                    bluetooth -> CallAudioState.ROUTE_BLUETOOTH
+                    else -> CallAudioState.ROUTE_WIRED_OR_EARPIECE
+                }
+            )
             return
         }
         val am = HACallApp.instance.getSystemService(AudioManager::class.java) ?: return
@@ -81,6 +91,9 @@ class CallAudioService : Service() {
     private var engine: CallAudioEngine? = null
     private var callId: String? = null
     private var savedAudioMode: Int? = null
+    private var focusRequest: AudioFocusRequest? = null
+    // Captured at start: a later push may replace activeConnection before this call ends.
+    private var connection: HACallConnection? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -107,11 +120,21 @@ class CallAudioService : Service() {
         }
         callId = call.callId
 
-        // Telecom sets MODE_IN_COMMUNICATION for its own calls; the fallback path does it here.
-        if (HACallConnectionManager.activeConnection.value?.callId != call.callId) {
+        connection = HACallConnectionManager.activeConnection.value?.takeIf { it.callId == call.callId }
+        // Telecom sets the mode and focus for its own calls; the fallback path does it here.
+        if (connection == null) {
             getSystemService(AudioManager::class.java)?.let {
                 savedAudioMode = it.mode
                 it.mode = AudioManager.MODE_IN_COMMUNICATION
+                focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                    .also { req -> it.requestAudioFocus(req) }
             }
         }
 
@@ -135,7 +158,7 @@ class CallAudioService : Service() {
             val reason = e.ended.filterNotNull().first()
             Log.i(TAG, "call ${call.callId} ended: $reason")
             withContext(Dispatchers.Main) {
-                endCall(this@CallAudioService, call.callId, reason)
+                endCall(this@CallAudioService, call.callId, reason, connection)
                 stopSelf()
             }
         }
@@ -146,13 +169,14 @@ class CallAudioService : Service() {
         engine?.let { e ->
             if (e.ended.value == null) {
                 e.hangup("error")
-                callId?.let { endCall(this, it, "error") }
+                callId?.let { endCall(this, it, "error", connection) }
             }
             if (CallEngineHolder.current.value === e) CallEngineHolder.set(null)
         }
         savedAudioMode?.let { mode ->
             getSystemService(AudioManager::class.java)?.let {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) it.clearCommunicationDevice()
+                focusRequest?.let { req -> it.abandonAudioFocusRequest(req) }
                 it.mode = mode
             }
         }
@@ -183,9 +207,13 @@ class CallAudioService : Service() {
         }
 
         /** Ends [callId] locally: Telecom connection with the mapped cause, or the fallback call. Idempotent. */
-        fun endCall(context: Context, callId: String, reason: String) {
-            val conn = HACallConnectionManager.activeConnection.value
-            if (conn != null && conn.callId == callId) {
+        fun endCall(
+            context: Context,
+            callId: String,
+            reason: String,
+            conn: HACallConnection? = HACallConnectionManager.activeConnection.value?.takeIf { it.callId == callId }
+        ) {
+            if (conn != null) {
                 conn.endCall(DisconnectCause(disconnectCodeFor(reason)))
             } else if (HACallConnectionManager.answeredCall.value?.callId == callId) {
                 CallNotificationManager.getInstance(context).cancelActiveCallForeground()

@@ -185,6 +185,42 @@ class HACallConnectionTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun routeChangeDoesNotUnmuteEngine() = runTest {
+        val sent = mutableListOf<String>()
+        val socket = object : com.dario.hacall.network.CallSocket {
+            override fun open(listener: com.dario.hacall.network.CallSocket.Listener) {}
+            override fun send(text: String) = true.also { sent += text }
+            override fun send(bytes: ByteArray) = true
+            override fun close() {}
+        }
+        val engine = com.dario.hacall.audio.CallAudioEngine(
+            backgroundScope, { socket },
+            object : com.dario.hacall.audio.PcmSource { override fun frames() = kotlinx.coroutines.flow.emptyFlow<ByteArray>() },
+            object : com.dario.hacall.audio.PcmSink {
+                override fun start() {}
+                override fun write(pcm: ByteArray) {}
+                override fun clear() {}
+                override fun stop() {}
+            }
+        )
+        engine.start("https://ha.example.com", "m-1", "t")
+        CallEngineHolder.set(engine)
+        try {
+            val conn = HACallConnection(callId = "m-1", ruleTitle = "x")
+            engine.setMuted(true) // UI mute
+            conn.onCallAudioStateChanged(CallAudioState(false, CallAudioState.ROUTE_SPEAKER, (CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
+            assertThat(sent).containsExactly("""{"type":"mute","muted":true}""")
+
+            conn.onCallAudioStateChanged(CallAudioState(true, CallAudioState.ROUTE_SPEAKER, (CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
+            conn.onCallAudioStateChanged(CallAudioState(false, CallAudioState.ROUTE_EARPIECE, (CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
+            assertThat(sent.last()).isEqualTo("""{"type":"mute","muted":false}""") // a real Telecom unmute still works
+        } finally {
+            CallEngineHolder.set(null)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun testConnectionManagerEvents() = runTest(UnconfinedTestDispatcher()) {
         val events = mutableListOf<CallEvent>()
         val job = launch {

@@ -38,7 +38,8 @@ class CallAudioEngineTest {
         val texts = mutableListOf<String>()
         val binaries = mutableListOf<ByteArray>()
         var closed = false
-        override fun open(listener: CallSocket.Listener) { this.listener = listener }
+        var opened = false
+        override fun open(listener: CallSocket.Listener) { this.listener = listener; opened = true }
         override fun send(text: String) = true.also { texts += text }
         override fun send(bytes: ByteArray) = true.also { binaries += bytes }
         override fun close() { closed = true }
@@ -151,6 +152,35 @@ class CallAudioEngineTest {
         assertThat(sink.stopped).isTrue()
         engine.hangup("error")
         assertThat(engine.ended.value).isEqualTo("user")
+    }
+
+    @Test
+    fun hangupDuringStartClosesSocketAndStartsNoAudio() = runTest {
+        lateinit var engine: CallAudioEngine
+        engine = CallAudioEngine(backgroundScope, { url ->
+            engine.hangup("user") // lands while start() is creating the socket
+            FakeSocket(url).also { socket = it }
+        }, source, sink)
+        engine.start("https://ha.example.com", "c1", "tok")
+        runCurrent()
+        assertThat(socket.closed).isTrue()
+        assertThat(socket.opened).isFalse()
+        assertThat(sink.started).isFalse()
+        assertThat(engine.ended.value).isEqualTo("user")
+
+        engine.start("https://ha.example.com", "c1", "tok") // after the end: nothing happens
+        runCurrent()
+        assertThat(sink.started).isFalse()
+    }
+
+    @Test
+    fun readyIsAState() = runTest {
+        val engine = startedEngine()
+        assertThat(engine.ready.value).isFalse()
+        ready()
+        assertThat(engine.ready.value).isTrue()
+        engine.hangup("user")
+        assertThat(engine.ready.value).isFalse()
     }
 
     @Test

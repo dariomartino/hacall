@@ -43,6 +43,8 @@ class HACallConnection(
     private val audioManager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
 
+    private var telecomMuted = false
+
     private val handler = Handler(Looper.getMainLooper())
     private val noAnswerTimeout = Runnable { onNoAnswer() }
 
@@ -153,7 +155,12 @@ class HACallConnection(
     override fun onCallAudioStateChanged(state: CallAudioState?) {
         super.onCallAudioStateChanged(state)
         state?.let {
-            CallEngineHolder.current.value?.setMuted(it.isMuted)
+            // Self-managed calls can't set Telecom's mute flag, so it stays false while the UI mutes
+            // the engine: forward only real Telecom transitions, or a route change would unmute the mic.
+            if (it.isMuted != telecomMuted) {
+                telecomMuted = it.isMuted
+                CallEngineHolder.current.value?.setMuted(it.isMuted)
+            }
             HACallConnectionManager.notifyAudioStateChanged(
                 isMuted = it.isMuted,
                 route = it.route

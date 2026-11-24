@@ -59,7 +59,10 @@ class CallAudioEngine(
     val levels: StateFlow<Float> = _levels.asStateFlow()
 
     private val ending = AtomicReference<String?>(null)
-    @Volatile private var ready = false
+    private val _ready = MutableStateFlow(false)
+    /** True from the server's ready until the call starts ending; a state, so a late collector can't miss it. */
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
     @Volatile private var muted = false
     @Volatile private var socket: CallSocket? = null
     // Each chunk carries the clear() epoch it arrived in; chunks from before a clear are dropped,
@@ -70,6 +73,7 @@ class CallAudioEngine(
     private var playbackJob: Job? = null
 
     fun start(baseUrl: String, callId: String, token: String) {
+        if (ending.get() != null) return
         val s = try {
             wsFactory(callWsUrl(baseUrl, callId, token))
         } catch (e: Exception) {
@@ -77,6 +81,8 @@ class CallAudioEngine(
             return finish("error")
         }
         socket = s
+        // hangup() may have run while the socket was being created: it could not close this one.
+        if (ending.get() != null) return s.close()
         val playback = guarded {
             try {
                 player.start()
@@ -121,7 +127,7 @@ class CallAudioEngine(
                 if (filled == UPLINK_FRAME_BYTES) {
                     filled = 0
                     // The backend ignores audio before ready and while muted; don't waste it on the wire.
-                    if (ready && !muted && socket?.send(frame.copyOf()) == true) {
+                    if (_ready.value && !muted && socket?.send(frame.copyOf()) == true) {
                         _levels.value = AudioVisualizerHelper.calculateNormalizedAmplitude(frame)
                     }
                 }
@@ -133,7 +139,7 @@ class CallAudioEngine(
         override fun onText(text: String) {
             val msg = parseServerMsg(text) ?: return
             when (msg) {
-                is ServerMsg.Ready -> ready = ending.get() == null
+                is ServerMsg.Ready -> _ready.value = ending.get() == null
                 ServerMsg.Clear -> {
                     epoch++
                     player.clear()
@@ -157,7 +163,7 @@ class CallAudioEngine(
 
     private fun finish(reason: String, drain: Boolean = false) {
         if (!ending.compareAndSet(null, reason)) return
-        ready = false
+        _ready.value = false
         uplinkJob?.cancel()
         socket?.close()
         if (drain) {

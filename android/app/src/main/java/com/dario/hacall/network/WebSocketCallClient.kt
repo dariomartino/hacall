@@ -30,7 +30,7 @@ class WebSocketCallClient(
     private val client: OkHttpClient = sharedClient
 ) : CallSocket {
 
-    private var ws: WebSocket? = null
+    @Volatile private var ws: WebSocket? = null
 
     override fun open(listener: CallSocket.Listener) {
         ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
