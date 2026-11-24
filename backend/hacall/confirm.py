@@ -1,4 +1,13 @@
-# Ported verbatim; finalized in Task B3
+import re
+from enum import Enum
+
+
+class Intent(Enum):
+    AFFIRMATIVE = "affirmative"
+    NEGATIVE = "negative"
+    AMBIGUOUS = "ambiguous"
+
+
 # Regex Patterns for Multilingual NLP Confirmation (Italian + English)
 AFFIRMATIVE_PATTERN = re.compile(
     r"\b("
@@ -78,7 +87,7 @@ STRONG_NEGATIVE_PATTERN = re.compile(
 )
 
 
-def parse_confirmation_intent(text: str) -> ConfirmationIntent:
+def parse_confirmation_intent(text: str) -> Intent:
     """Parse natural language user speech for confirmation intent.
 
     Rule: Negative intent takes absolute priority over affirmative tokens to
@@ -90,39 +99,35 @@ def parse_confirmation_intent(text: str) -> ConfirmationIntent:
     since the user is hesitating rather than clearly refusing.
     """
     if not text or not text.strip():
-        return ConfirmationIntent.AMBIGUOUS
+        return Intent.AMBIGUOUS
 
     cleaned = text.strip()
 
     # 1. Check for hedging/uncertainty expressions
     has_hedging = bool(HEDGING_PATTERN.search(cleaned))
 
-    # Special domain exception: "Sì, annulla l'irrigazione" where "annulla irrigazione" confirms stopping the schedule
-    if re.search(r"\b(?:s[iì]|yes)\b.*?\bannulla\s+(?:l'|la\s+|il\s+)?irrigazione\b", cleaned, re.IGNORECASE):
-        return ConfirmationIntent.AFFIRMATIVE
-
     # 2. Evaluate Negative Tokens (Negation Precedence Safety Invariant)
     if NEGATIVE_PATTERN.search(cleaned):
         # If hedging is present and no strong negative, treat as ambiguous
         if has_hedging and not STRONG_NEGATIVE_PATTERN.search(cleaned):
-            return ConfirmationIntent.AMBIGUOUS
-        return ConfirmationIntent.NEGATIVE
+            return Intent.AMBIGUOUS
+        return Intent.NEGATIVE
 
     # 3. Detect Negation Modifier preceding affirmative tokens (e.g. 'non confermo', 'don't execute')
     if NEGATED_AFFIRMATIVE_PATTERN.search(cleaned):
         if has_hedging and not STRONG_NEGATIVE_PATTERN.search(cleaned):
-            return ConfirmationIntent.AMBIGUOUS
-        return ConfirmationIntent.NEGATIVE
+            return Intent.AMBIGUOUS
+        return Intent.NEGATIVE
 
     # 4. Evaluate Affirmative Tokens Second
     if AFFIRMATIVE_PATTERN.search(cleaned):
         if has_hedging:
             # Hedging overrides affirmative to AMBIGUOUS unless unequivocal double affirmation is present
             if DOUBLE_AFFIRMATIVE_PATTERN.search(cleaned):
-                return ConfirmationIntent.AFFIRMATIVE
-            return ConfirmationIntent.AMBIGUOUS
-        return ConfirmationIntent.AFFIRMATIVE
+                return Intent.AFFIRMATIVE
+            return Intent.AMBIGUOUS
+        return Intent.AFFIRMATIVE
 
     # 5. Ambiguous Fallback
-    return ConfirmationIntent.AMBIGUOUS
+    return Intent.AMBIGUOUS
 
