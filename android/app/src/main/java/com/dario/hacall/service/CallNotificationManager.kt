@@ -14,6 +14,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -29,6 +31,7 @@ class CallNotificationManager private constructor(private val context: Context) 
     private val vibrator = context.getSystemService(Vibrator::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var ringingCallId: String? = null
 
     companion object {
@@ -92,6 +95,8 @@ class CallNotificationManager private constructor(private val context: Context) 
             action = ActiveCallActivity.ACTION_INCOMING_CALL
             putExtra(HACallConnectionService.EXTRA_CALL_ID, callId)
             putExtra(HACallConnectionService.EXTRA_TITLE, call.title)
+            putExtra(HACallConnectionService.EXTRA_CALL_TOKEN, call.callToken)
+            putExtra(HACallConnectionService.EXTRA_PERSONA_ID, call.personaId)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val fullScreenPendingIntent = PendingIntent.getActivity(
@@ -128,6 +133,7 @@ class CallNotificationManager private constructor(private val context: Context) 
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val timeoutMs = ringTimeoutMs(System.currentTimeMillis(), call.ts)
         val person = Person.Builder()
             .setName(caller?.name ?: call.title)
             .setImportant(true)
@@ -144,13 +150,13 @@ class CallNotificationManager private constructor(private val context: Context) 
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setTimeoutAfter(RINGING_TIMEOUT_MS)
+            .setTimeoutAfter(timeoutMs)
             .setFullScreenIntent(fullScreenPendingIntent, true)
             .build()
 
         notificationManager?.notify(incomingNotificationId(callId), notification)
-        startRinging(callId, caller?.ringtoneUri, caller?.vibrate ?: true)
-        mainHandler.postDelayed({ onRingingTimeout(call) }, RINGING_TIMEOUT_MS)
+        startRinging(callId, caller?.ringtoneUri, caller?.vibrate ?: true, timeoutMs)
+        mainHandler.postDelayed({ onRingingTimeout(call) }, timeoutMs)
     }
 
     /** Covers the fallback path (no Telecom connection); with a connection its own timeout fires first. */
@@ -165,6 +171,7 @@ class CallNotificationManager private constructor(private val context: Context) 
 
     fun cancelRingingNotification(callId: String) {
         notificationManager?.cancel(incomingNotificationId(callId))
+        HACallConnectionManager.clearPendingCaller(callId)
         if (ringingCallId == callId) silenceRinging()
     }
 
@@ -172,16 +179,20 @@ class CallNotificationManager private constructor(private val context: Context) 
         NOTIFICATION_ID_INCOMING_BASE + (kotlin.math.abs(callId.hashCode()) % 1000)
 
     @Synchronized
-    private fun startRinging(callId: String, ringtoneUri: String?, vibrate: Boolean) {
+    private fun startRinging(callId: String, ringtoneUri: String?, vibrate: Boolean, timeoutMs: Long) {
         silenceRinging()
         ringingCallId = callId
+        // Keeps the Handler timeout running in deep sleep; released by silenceRinging().
+        wakeLock = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hacall:ringing")
+            ?.apply { acquire(timeoutMs + 5_000) }
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val mode = am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         if (mode == AudioManager.RINGER_MODE_NORMAL) {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
             // Persona ringtone first; the system default if it is missing or unreadable.
             val candidates = listOfNotNull(
                 ringtoneUri?.let(Uri::parse),
@@ -204,7 +215,13 @@ class CallNotificationManager private constructor(private val context: Context) 
             }
         }
         if (vibrate && mode != AudioManager.RINGER_MODE_SILENT) {
-            vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 1000, 1000), 0))
+            val effect = VibrationEffect.createWaveform(longArrayOf(0, 1000, 1000), 0)
+            if (Build.VERSION.SDK_INT >= 33) {
+                vibrator?.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator?.vibrate(effect, attrs)
+            }
         }
     }
 
@@ -217,6 +234,8 @@ class CallNotificationManager private constructor(private val context: Context) 
         }
         player = null
         vibrator?.cancel()
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
     }
 
     fun startActiveCallForeground(callId: String, title: String) {

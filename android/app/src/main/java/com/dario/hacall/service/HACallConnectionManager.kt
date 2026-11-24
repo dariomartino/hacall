@@ -33,7 +33,9 @@ data class AnsweredCall(
     val callToken: String,
     val personaId: String?,
     val title: String
-)
+) {
+    override fun toString() = "AnsweredCall(callId=$callId, callToken=***, personaId=$personaId, title=$title)"
+}
 
 /** Resolved persona presentation for a ringing call, built in-process by the FCM service. */
 class CallerInfo(
@@ -72,6 +74,10 @@ object HACallConnectionManager {
 
     fun callerFor(callId: String): CallerInfo? = pendingCaller?.takeIf { it.callId == callId }
 
+    fun clearPendingCaller(callId: String) {
+        if (pendingCaller?.callId == callId) pendingCaller = null
+    }
+
     fun markAnswered(call: AnsweredCall) {
         _answeredCall.value = call
     }
@@ -86,6 +92,21 @@ object HACallConnectionManager {
             CallNotificationManager.getInstance(context).cancelRingingNotification(call.callId)
             notifyCallAnswered(call.callId)
         }
+    }
+
+    /**
+     * Rejects via the Telecom connection, or directly (fallback notification): cancel ringing and decline.
+     * Returns the decline job on the direct path, null when the connection handled it.
+     */
+    fun reject(context: Context, callId: String): Job? {
+        val conn = getActiveConnection()
+        if (conn != null && conn.callId == callId) {
+            conn.onReject()
+            return null
+        }
+        CallNotificationManager.getInstance(context).cancelRingingNotification(callId)
+        notifyCallRejected(callId)
+        return decline(callId, "rejected")
     }
 
     /** POST /api/calls/{id}/decline off the caller's thread; failures are only logged (backend times out at 60 s). */

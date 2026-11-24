@@ -21,15 +21,8 @@ class CallActionReceiver : BroadcastReceiver() {
                 }
             }
             ACTION_REJECT_CALL -> {
-                val conn = HACallConnectionManager.getActiveConnection()
-                if (conn != null && conn.callId == callId) {
-                    conn.onReject()
-                } else {
-                    // Fallback notification without a Telecom connection.
-                    CallNotificationManager.getInstance(context).cancelRingingNotification(callId)
-                    val pending = goAsync()
-                    HACallConnectionManager.decline(callId, "rejected").invokeOnCompletion { pending.finish() }
-                }
+                // Decline runs on the manager's IO scope; not held via goAsync to avoid a receiver ANR.
+                HACallConnectionManager.reject(context, callId)
             }
             ACTION_HANGUP_CALL -> {
                 val conn = HACallConnectionManager.getActiveConnection()

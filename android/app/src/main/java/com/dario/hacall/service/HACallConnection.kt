@@ -30,6 +30,7 @@ class HACallConnection(
     var title: String = ""
     var personaId: String? = null
     var level: String = ""
+    var ts: Long = System.currentTimeMillis()
 
     constructor(callId: String, ruleTitle: String, isIncoming: Boolean = true) : this(null, isIncoming) {
         this.callId = callId
@@ -49,9 +50,9 @@ class HACallConnection(
         audioModeIsVoip = true
     }
 
-    /** Declines with "no_answer" if still ringing after [RINGING_TIMEOUT_MS]. */
-    fun startRingingTimeout() {
-        handler.postDelayed(noAnswerTimeout, RINGING_TIMEOUT_MS)
+    /** Declines with "no_answer" if still ringing after [timeoutMs]. */
+    fun startRingingTimeout(timeoutMs: Long = RINGING_TIMEOUT_MS) {
+        handler.postDelayed(noAnswerTimeout, timeoutMs)
     }
 
     private fun onNoAnswer() {
@@ -70,7 +71,7 @@ class HACallConnection(
     override fun onShowIncomingCallUi() {
         context?.let {
             CallNotificationManager.getInstance(it).showIncomingCallNotification(
-                IncomingCall(callId, callToken, title, personaId, level, System.currentTimeMillis()),
+                IncomingCall(callId, callToken, title, personaId, level, ts),
                 HACallConnectionManager.callerFor(callId)
             )
         }

@@ -21,6 +21,7 @@ class HACallConnectionService : ConnectionService() {
         const val EXTRA_PERSONA_ID = "persona_id"
         const val EXTRA_LEVEL = "level"
         const val EXTRA_CALLER_NAME = "caller_name"
+        const val EXTRA_TS = "ts"
 
         fun getPhoneAccountHandle(context: Context): PhoneAccountHandle {
             return PhoneAccountHandle(
@@ -64,6 +65,7 @@ class HACallConnectionService : ConnectionService() {
             this.title = title
             this.personaId = extras.getString(EXTRA_PERSONA_ID)
             this.level = extras.getString(EXTRA_LEVEL).orEmpty()
+            this.ts = extras.getLong(EXTRA_TS, System.currentTimeMillis())
 
             setAddress(Uri.fromParts(PhoneAccount.SCHEME_SIP, "assistant@homeassistant.local", null), TelecomManager.PRESENTATION_ALLOWED)
             setCallerDisplayName(extras.getString(EXTRA_CALLER_NAME) ?: title, TelecomManager.PRESENTATION_ALLOWED)
@@ -71,7 +73,7 @@ class HACallConnectionService : ConnectionService() {
             connectionProperties = Connection.PROPERTY_SELF_MANAGED
             audioModeIsVoip = true
             setRinging()
-            startRingingTimeout()
+            startRingingTimeout(ringTimeoutMs(System.currentTimeMillis(), this.ts))
         }
 
         HACallConnectionManager.setActiveConnection(connection)
@@ -84,10 +86,15 @@ class HACallConnectionService : ConnectionService() {
     ) {
         super.onCreateIncomingConnectionFailed(connectionManagerPhoneAccount, request)
         val extras = request?.extras
-        val callId = extras?.getString(EXTRA_CALL_ID) ?: "unknown"
+        val callId = extras?.getString(EXTRA_CALL_ID)
         val title = extras?.getString(EXTRA_TITLE) ?: "Home Assistant"
-        CallNotificationManager.getInstance(applicationContext).showMissedCallNotification(
-            callId, title, "Chiamata non riuscita (linea occupata)"
+        val notifications = CallNotificationManager.getInstance(applicationContext)
+        if (callId != null) {
+            notifications.cancelRingingNotification(callId) // also clears pendingCaller
+            HACallConnectionManager.decline(callId, "no_answer")
+        }
+        notifications.showMissedCallNotification(
+            callId ?: "unknown", title, "Chiamata non riuscita (linea occupata)"
         )
     }
 

@@ -9,6 +9,8 @@ import com.dario.hacall.data.local.entity.CallRecordEntity
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.models.ActionProposedMessage
 import com.dario.hacall.network.models.TranscriptionMessage
+import android.content.Context
+import com.dario.hacall.service.AnsweredCall
 import com.dario.hacall.service.CallState
 import com.dario.hacall.service.HACallConnectionManager
 import kotlinx.coroutines.Job
@@ -100,8 +102,12 @@ sealed interface ActiveCallUiEvent {
 
 class ActiveCallViewModel(
     private val callHistoryDao: CallHistoryDao = HACallApp.database.callHistoryDao(),
-    private val userPreferences: UserPreferences = HACallApp.userPreferences
+    private val userPreferences: UserPreferences = HACallApp.userPreferences,
+    private val appContext: () -> Context = { HACallApp.instance }
 ) : ViewModel() {
+
+    private var callToken: String = ""
+    private var personaId: String? = null
 
     private val _uiState = MutableStateFlow(ActiveCallUiState())
     val uiState: StateFlow<ActiveCallUiState> = _uiState.asStateFlow()
@@ -110,7 +116,16 @@ class ActiveCallViewModel(
     private var visualizerJob: Job? = null
     private var waveformPhase: Float = 0f
 
-    fun initializeCall(callId: String, isIncoming: Boolean, title: String = "", prompt: String = "") {
+    fun initializeCall(
+        callId: String,
+        isIncoming: Boolean,
+        title: String = "",
+        prompt: String = "",
+        callToken: String = "",
+        personaId: String? = null
+    ) {
+        this.callToken = callToken
+        this.personaId = personaId
         val initialCallId = if (callId.isNotBlank()) callId else UUID.randomUUID().toString()
         _uiState.update { state ->
             state.copy(
@@ -143,7 +158,8 @@ class ActiveCallViewModel(
     }
 
     private fun answerCall() {
-        HACallConnectionManager.answerActiveCall()
+        val s = _uiState.value
+        HACallConnectionManager.answer(appContext(), AnsweredCall(s.callId, callToken, personaId, s.title))
         _uiState.update { it.copy(callState = CallState.ACTIVE) }
         startCallTimer()
         startVisualizerAnimation()
@@ -152,7 +168,7 @@ class ActiveCallViewModel(
     private fun declineCall() {
         durationTimerJob?.cancel()
         visualizerJob?.cancel()
-        HACallConnectionManager.rejectActiveCall()
+        HACallConnectionManager.reject(appContext(), _uiState.value.callId)
         _uiState.update { it.copy(callState = CallState.DISCONNECTED) }
         persistCallRecord("REJECTED")
     }

@@ -98,6 +98,44 @@ class HACallConnectionTest {
         assertThat(HACallConnectionManager.answeredCall.value).isNull()
     }
 
+    private val ctx: android.content.Context = androidx.test.core.app.ApplicationProvider.getApplicationContext()
+
+    @org.junit.After
+    fun clearManager() {
+        HACallConnectionManager.setActiveConnection(null)
+    }
+
+    @Test
+    fun answerRoutesToMatchingConnection() {
+        val conn = HACallConnection(callId = "r-1", ruleTitle = "x").apply { setRinging() }
+        HACallConnectionManager.setActiveConnection(conn)
+        HACallConnectionManager.answer(ctx, AnsweredCall("r-1", "t", null, "x"))
+        assertThat(conn.state).isEqualTo(Connection.STATE_ACTIVE)
+    }
+
+    @Test
+    fun answerWithoutConnectionMarksAnswered() {
+        val call = AnsweredCall("r-2", "tok-2", "nonna", "x")
+        HACallConnectionManager.answer(ctx, call)
+        assertThat(HACallConnectionManager.answeredCall.value).isEqualTo(call)
+    }
+
+    @Test
+    fun rejectRoutesToMatchingConnection() {
+        val conn = HACallConnection(callId = "r-3", ruleTitle = "x").apply { setRinging() }
+        HACallConnectionManager.setActiveConnection(conn)
+        assertThat(HACallConnectionManager.reject(ctx, "r-3")).isNull()
+        assertThat(conn.disconnectCause.code).isEqualTo(DisconnectCause.REJECTED)
+    }
+
+    @Test
+    fun rejectWithoutMatchingConnectionDeclinesDirectly() {
+        val other = HACallConnection(callId = "r-4", ruleTitle = "x").apply { setRinging() }
+        HACallConnectionManager.setActiveConnection(other)
+        assertThat(HACallConnectionManager.reject(ctx, "r-5")).isNotNull()
+        assertThat(other.state).isEqualTo(Connection.STATE_RINGING)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun testConnectionManagerEvents() = runTest(UnconfinedTestDispatcher()) {

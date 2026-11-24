@@ -53,6 +53,8 @@ class ActiveCallActivity : ComponentActivity() {
                     isIncoming = isIncoming,
                     title = title,
                     prompt = prompt,
+                    callToken = intent?.getStringExtra(HACallConnectionService.EXTRA_CALL_TOKEN).orEmpty(),
+                    personaId = intent?.getStringExtra(HACallConnectionService.EXTRA_PERSONA_ID),
                     onCallEnded = { finish() }
                 )
             }

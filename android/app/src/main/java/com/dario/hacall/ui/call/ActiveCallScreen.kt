@@ -40,6 +40,8 @@ fun ActiveCallScreen(
     isIncoming: Boolean = false,
     title: String = "Allarme Clima Casa",
     prompt: String = "Climatizzatore acceso senza nessuno presente",
+    callToken: String = "",
+    personaId: String? = null,
     viewModel: ActiveCallViewModel = viewModel(),
     onCallEnded: () -> Unit
 ) {
@@ -47,7 +49,7 @@ fun ActiveCallScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(callId) {
-        viewModel.initializeCall(callId, isIncoming, title, prompt)
+        viewModel.initializeCall(callId, isIncoming, title, prompt, callToken, personaId)
     }
 
     // Scroll to bottom when new transcription arrives

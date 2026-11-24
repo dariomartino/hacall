@@ -33,10 +33,17 @@ data class IncomingCall(
     val personaId: String?,
     val level: String,
     val ts: Long
-)
+) {
+    override fun toString() = "IncomingCall(callId=$callId, callToken=***, title=$title, personaId=$personaId, level=$level, ts=$ts)"
+}
 
 const val MAX_CALL_AGE_MS = 45_000L
 const val MAX_CLOCK_SKEW_MS = 60_000L
+const val MIN_RING_MS = 15_000L
+
+/** Ring for what is left of the 45 s window since [ts], but at least [MIN_RING_MS]. */
+fun ringTimeoutMs(now: Long, ts: Long): Long =
+    (MAX_CALL_AGE_MS - (now - ts)).coerceIn(MIN_RING_MS, MAX_CALL_AGE_MS)
 
 /** Thread-safe LRU of recently seen call ids: FCM may deliver the same push twice. */
 class RecentCallIds(private val capacity: Int = 50) {
@@ -134,6 +141,7 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
                 putString(HACallConnectionService.EXTRA_PERSONA_ID, call.personaId)
                 putString(HACallConnectionService.EXTRA_LEVEL, call.level)
                 putString(HACallConnectionService.EXTRA_CALLER_NAME, caller.name)
+                putLong(HACallConnectionService.EXTRA_TS, call.ts)
                 putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
             }
             telecomManager.addNewIncomingCall(handle, extras)

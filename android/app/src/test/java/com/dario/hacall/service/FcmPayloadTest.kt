@@ -128,4 +128,19 @@ class FcmPayloadTest {
         assertThat(chooseRingtone(persona.copy(ringtoneUri = null), "normale")).isNull()
         assertThat(chooseRingtone(null, "urgente")).isNull()
     }
+
+    @Test
+    fun ringTimeoutCappedToBackendWindow() {
+        assertThat(ringTimeoutMs(now = now, ts = now)).isEqualTo(45_000L)
+        assertThat(ringTimeoutMs(now = now + 10_000, ts = now)).isEqualTo(35_000L)
+        assertThat(ringTimeoutMs(now = now + 40_000, ts = now)).isEqualTo(15_000L)
+        assertThat(ringTimeoutMs(now = now - 30_000, ts = now)).isEqualTo(45_000L)
+    }
+
+    @Test
+    fun toStringRedactsCallToken() {
+        val call = IncomingCall("c-1", "tok-secret", "t", null, "", now)
+        assertThat(call.toString()).doesNotContain("tok-secret")
+        assertThat(AnsweredCall("c-1", "tok-secret", null, "t").toString()).doesNotContain("tok-secret")
+    }
 }
