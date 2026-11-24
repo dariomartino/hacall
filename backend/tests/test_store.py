@@ -80,3 +80,12 @@ async def test_reopen_persists(tmp_path):
     s = await Store.open(p)
     assert (await s.get_device_by_key_hash("ka")).name == "a"
     await s.close()
+
+
+async def test_replace_personas_rolls_back_on_insert_error(store):
+    did = await store.add_device("phone", "kh")
+    await store.replace_personas(did, [persona("old")])
+    with pytest.raises(Exception):
+        await store.replace_personas(did, [persona("dup"), persona("dup")])
+    assert await store.get_persona("old") is not None
+    assert await store.get_persona("dup") is None

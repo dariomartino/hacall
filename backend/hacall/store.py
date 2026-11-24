@@ -133,12 +133,16 @@ class Store:
     async def replace_personas(self, device_id: int, personas: list[Persona]):
         if sum(p.is_default for p in personas) > 1:
             raise ValueError("more than one default persona")
-        await self._db.execute("DELETE FROM personas WHERE device_id = ?", (device_id,))
-        await self._db.executemany(
-            "INSERT INTO personas VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [(p.id, device_id, p.name, p.ai_name, p.tone, p.voice_profile, int(p.is_default)) for p in personas],
-        )
-        await self._db.commit()
+        try:
+            await self._db.execute("DELETE FROM personas WHERE device_id = ?", (device_id,))
+            await self._db.executemany(
+                "INSERT INTO personas VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(p.id, device_id, p.name, p.ai_name, p.tone, p.voice_profile, int(p.is_default)) for p in personas],
+            )
+            await self._db.commit()
+        except BaseException:
+            await self._db.rollback()
+            raise
 
     @staticmethod
     def _persona(r) -> Persona | None:
