@@ -23,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.graphics.drawable.IconCompat
 import com.dario.hacall.R
+import com.dario.hacall.ui.MainActivity
 import com.dario.hacall.ui.call.ActiveCallActivity
 
 class CallNotificationManager private constructor(private val context: Context) {
@@ -42,6 +43,7 @@ class CallNotificationManager private constructor(private val context: Context) 
         const val CHANNEL_ID_MISSED = "ha_missed_calls"
 
         const val NOTIFICATION_ID_ACTIVE = 1001
+        const val NOTIFICATION_ID_MIC_PERMISSION = 1002
         const val NOTIFICATION_ID_INCOMING_BASE = 2000
 
         @Volatile private var instance: CallNotificationManager? = null
@@ -238,7 +240,8 @@ class CallNotificationManager private constructor(private val context: Context) 
         wakeLock = null
     }
 
-    fun startActiveCallForeground(callId: String, title: String) {
+    /** The ongoing-call notification; CallAudioService posts it as its foreground notification. */
+    fun buildActiveCallNotification(callId: String, title: String): Notification {
         val intent = Intent(context, ActiveCallActivity::class.java).apply {
             action = ActiveCallActivity.ACTION_SHOW_CALL
             putExtra(HACallConnectionService.EXTRA_CALL_ID, callId)
@@ -257,7 +260,7 @@ class CallNotificationManager private constructor(private val context: Context) 
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID_ACTIVE)
+        return NotificationCompat.Builder(context, CHANNEL_ID_ACTIVE)
             .setSmallIcon(R.drawable.ic_call)
             .setContentTitle(context.getString(R.string.active_call_ongoing))
             .setContentText(title)
@@ -266,12 +269,27 @@ class CallNotificationManager private constructor(private val context: Context) 
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .addAction(R.drawable.ic_call_end, context.getString(R.string.action_hangup), hangupPendingIntent)
             .build()
-
-        notificationManager?.notify(NOTIFICATION_ID_ACTIVE, notification)
     }
 
     fun cancelActiveCallForeground() {
         notificationManager?.cancel(NOTIFICATION_ID_ACTIVE)
+    }
+
+    /** A call could not start because RECORD_AUDIO is missing: ask the user to open the app and grant it. */
+    fun showMicPermissionNotification() {
+        val openApp = PendingIntent.getActivity(
+            context, 2, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID_MISSED)
+            .setSmallIcon(R.drawable.ic_call_missed)
+            .setContentTitle(context.getString(R.string.mic_permission_title))
+            .setContentText(context.getString(R.string.mic_permission_text))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(context.getString(R.string.mic_permission_text)))
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .build()
+        notificationManager?.notify(NOTIFICATION_ID_MIC_PERMISSION, notification)
     }
 
     fun showMissedCallNotification(callId: String, title: String, reason: String) {

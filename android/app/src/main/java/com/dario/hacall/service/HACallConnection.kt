@@ -86,12 +86,13 @@ class HACallConnection(
         setActive()
         _stateFlow.value = CallState.ACTIVE
         acquireAudioFocus()
+        val call = AnsweredCall(callId, callToken, personaId, title)
+        HACallConnectionManager.markAnswered(call)
+        HACallConnectionManager.notifyCallAnswered(callId)
         context?.let { ctx ->
             CallNotificationManager.getInstance(ctx).cancelRingingNotification(callId)
-            CallNotificationManager.getInstance(ctx).startActiveCallForeground(callId, title)
+            CallAudioService.start(ctx, call)
         }
-        HACallConnectionManager.markAnswered(AnsweredCall(callId, callToken, personaId, title))
-        HACallConnectionManager.notifyCallAnswered(callId)
     }
 
     override fun onReject() {
@@ -112,7 +113,16 @@ class HACallConnection(
         // Ended by the system while still ringing: tell the backend so it does not wait 60 s.
         if (state == STATE_RINGING) HACallConnectionManager.decline(callId, "rejected")
         context?.let { CallNotificationManager.getInstance(it).cancelRingingNotification(callId) }
-        setDisconnected(DisconnectCause(DisconnectCause.LOCAL, "Chiamata terminata"))
+        // Only an answered call owns the engine; a second ringing call must not hang it up.
+        if (state == STATE_ACTIVE || state == STATE_HOLDING) CallEngineHolder.current.value?.hangup("user")
+        endCall(DisconnectCause(DisconnectCause.LOCAL, "Chiamata terminata"))
+    }
+
+    /** Disconnects with [cause] and releases everything; used by onDisconnect and when the call audio ends. */
+    fun endCall(cause: DisconnectCause) {
+        if (state == STATE_DISCONNECTED) return
+        handler.removeCallbacks(noAnswerTimeout)
+        setDisconnected(cause)
         _stateFlow.value = CallState.DISCONNECTED
         releaseAudioFocus()
         context?.let { ctx ->
@@ -143,6 +153,7 @@ class HACallConnection(
     override fun onCallAudioStateChanged(state: CallAudioState?) {
         super.onCallAudioStateChanged(state)
         state?.let {
+            CallEngineHolder.current.value?.setMuted(it.isMuted)
             HACallConnectionManager.notifyAudioStateChanged(
                 isMuted = it.isMuted,
                 route = it.route

@@ -1,0 +1,196 @@
+package com.dario.hacall.service
+
+import android.Manifest
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.IBinder
+import android.telecom.CallAudioState
+import android.telecom.Connection
+import android.telecom.DisconnectCause
+import android.util.Log
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.dario.hacall.HACallApp
+import com.dario.hacall.audio.AudioRecorder
+import com.dario.hacall.audio.AudioTrackPlayer
+import com.dario.hacall.audio.CallAudioEngine
+import com.dario.hacall.network.WebSocketCallClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** The engine of the call in progress, for the in-call UI (A4). */
+object CallEngineHolder {
+    private val _current = MutableStateFlow<CallAudioEngine?>(null)
+    val current: StateFlow<CallAudioEngine?> = _current.asStateFlow()
+
+    internal fun set(engine: CallAudioEngine?) {
+        _current.value = engine
+    }
+
+    /** Speaker on/off: through Telecom on the Telecom path, AudioManager on the fallback path. */
+    fun setSpeaker(on: Boolean) {
+        val conn = HACallConnectionManager.activeConnection.value
+        if (conn != null && conn.state == Connection.STATE_ACTIVE) {
+            conn.setAudioRoute(if (on) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+            return
+        }
+        val am = HACallApp.instance.getSystemService(AudioManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (on) {
+                am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?.let { am.setCommunicationDevice(it) }
+            } else {
+                am.clearCommunicationDevice()
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = on
+        }
+    }
+}
+
+/** Telecom disconnect code for an engine end reason. */
+fun disconnectCodeFor(reason: String): Int = when (reason) {
+    "completed", "timeout" -> DisconnectCause.REMOTE
+    "user" -> DisconnectCause.LOCAL
+    else -> DisconnectCause.ERROR
+}
+
+/**
+ * Foreground service (phoneCall|microphone) that owns the [CallAudioEngine] of the answered call.
+ * Reads the call from [HACallConnectionManager.answeredCall]; the token never travels in the intent.
+ */
+class CallAudioService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var engine: CallAudioEngine? = null
+    private var callId: String? = null
+    private var savedAudioMode: Int? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (engine != null) return START_NOT_STICKY
+        val call = HACallConnectionManager.answeredCall.value
+        try {
+            ServiceCompat.startForeground(
+                this,
+                CallNotificationManager.NOTIFICATION_ID_ACTIVE,
+                CallNotificationManager.getInstance(this)
+                    .buildActiveCallNotification(call?.callId ?: "", call?.title ?: ""),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground failed", e)
+            call?.let { endCall(this, it.callId, "error") }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (call == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        callId = call.callId
+
+        // Telecom sets MODE_IN_COMMUNICATION for its own calls; the fallback path does it here.
+        if (HACallConnectionManager.activeConnection.value?.callId != call.callId) {
+            getSystemService(AudioManager::class.java)?.let {
+                savedAudioMode = it.mode
+                it.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+        }
+
+        val e = CallAudioEngine(scope, { url -> WebSocketCallClient(url) }, AudioRecorder(), AudioTrackPlayer())
+        engine = e
+        CallEngineHolder.set(e)
+        scope.launch {
+            try {
+                e.start(HACallApp.userPreferences.userSettingsFlow.first().backendUrl, call.callId, call.callToken)
+            } catch (ex: Exception) {
+                Log.e(TAG, "call engine start failed", ex)
+                e.hangup("error")
+            }
+        }
+        // Hung up from Telecom, the notification or the UI: answeredCall moves off this call.
+        scope.launch {
+            HACallConnectionManager.answeredCall.first { it?.callId != call.callId }
+            e.hangup("user")
+        }
+        scope.launch {
+            val reason = e.ended.filterNotNull().first()
+            Log.i(TAG, "call ${call.callId} ended: $reason")
+            withContext(Dispatchers.Main) {
+                endCall(this@CallAudioService, call.callId, reason)
+                stopSelf()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        engine?.let { e ->
+            if (e.ended.value == null) {
+                e.hangup("error")
+                callId?.let { endCall(this, it, "error") }
+            }
+            if (CallEngineHolder.current.value === e) CallEngineHolder.set(null)
+        }
+        savedAudioMode?.let { mode ->
+            getSystemService(AudioManager::class.java)?.let {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) it.clearCommunicationDevice()
+                it.mode = mode
+            }
+        }
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "CallAudioService"
+
+        /** Starts the call audio for an answered call, or ends the call if the microphone is not allowed. */
+        fun start(context: Context, call: AnsweredCall) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                // Asking for it at app start is Settings/Home's job (A6); here we can only tell the user.
+                Log.w(TAG, "RECORD_AUDIO not granted: ending call ${call.callId}")
+                CallNotificationManager.getInstance(context).showMicPermissionNotification()
+                endCall(context, call.callId, "error")
+                return
+            }
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, CallAudioService::class.java))
+            } catch (e: Exception) {
+                Log.e(TAG, "cannot start call audio service", e)
+                endCall(context, call.callId, "error")
+            }
+        }
+
+        /** Ends [callId] locally: Telecom connection with the mapped cause, or the fallback call. Idempotent. */
+        fun endCall(context: Context, callId: String, reason: String) {
+            val conn = HACallConnectionManager.activeConnection.value
+            if (conn != null && conn.callId == callId) {
+                conn.endCall(DisconnectCause(disconnectCodeFor(reason)))
+            } else if (HACallConnectionManager.answeredCall.value?.callId == callId) {
+                CallNotificationManager.getInstance(context).cancelActiveCallForeground()
+                HACallConnectionManager.notifyCallDisconnected(callId)
+            }
+        }
+    }
+}

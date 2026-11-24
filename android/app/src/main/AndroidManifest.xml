@@ -36,6 +36,12 @@
             </intent-filter>
         </service>
 
+        <!-- Owns the call audio engine while a call is answered -->
+        <service
+            android:name=".service.CallAudioService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall|microphone" />
+
         <!-- Firebase Cloud Messaging Receiver -->
         <service
             android:name=".service.HAFirebaseMessagingService"

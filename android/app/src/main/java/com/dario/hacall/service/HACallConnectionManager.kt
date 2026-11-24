@@ -91,9 +91,8 @@ object HACallConnectionManager {
             markAnswered(call)
             val notifications = CallNotificationManager.getInstance(context)
             notifications.cancelRingingNotification(call.callId)
-            // Same as HACallConnection.onAnswer: an ongoing call notification for the in-call phase.
-            notifications.startActiveCallForeground(call.callId, call.title)
             notifyCallAnswered(call.callId)
+            CallAudioService.start(context, call)
         }
     }
 

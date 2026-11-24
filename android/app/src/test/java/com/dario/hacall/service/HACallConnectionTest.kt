@@ -105,6 +105,8 @@ class HACallConnectionTest {
     @org.junit.Before
     fun fakeDecline() {
         HACallConnectionManager.declineAction = { id, reason -> declines += id to reason; kotlinx.coroutines.Job() }
+        org.robolectric.Shadows.shadowOf(ctx as android.app.Application)
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
     }
 
     @org.junit.After
@@ -158,6 +160,26 @@ class HACallConnectionTest {
         HACallConnectionManager.answer(ctx, AnsweredCall("r-7", "tok-7", null, "x"))
         assertThat(HACallConnectionManager.answeredCall.value?.callId).isEqualTo("r-7")
         HACallConnectionManager.endActiveCall(ctx, "r-7")
+        assertThat(HACallConnectionManager.answeredCall.value).isNull()
+    }
+
+    @Test
+    fun answerStartsCallAudioService() {
+        HACallConnectionManager.answer(ctx, AnsweredCall("r-8", "tok-8", null, "x"))
+        val started = org.robolectric.Shadows.shadowOf(ctx as android.app.Application).nextStartedService
+        assertThat(started?.component?.className).isEqualTo(CallAudioService::class.java.name)
+        assertThat(started?.extras).isNull() // the call token stays out of intents
+        HACallConnectionManager.endActiveCall(ctx, "r-8")
+    }
+
+    @Test
+    fun answerWithoutMicPermissionEndsCallWithError() {
+        org.robolectric.Shadows.shadowOf(ctx as android.app.Application)
+            .denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+        val conn = HACallConnection(ctx, isIncoming = true).apply { callId = "r-9"; callToken = "t"; setRinging() }
+        HACallConnectionManager.setActiveConnection(conn)
+        HACallConnectionManager.answer(ctx, AnsweredCall("r-9", "t", null, "x"))
+        assertThat(conn.disconnectCause.code).isEqualTo(DisconnectCause.ERROR)
         assertThat(HACallConnectionManager.answeredCall.value).isNull()
     }
 

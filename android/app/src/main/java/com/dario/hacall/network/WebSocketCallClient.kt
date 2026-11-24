@@ -1,159 +1,63 @@
 package com.dario.hacall.network
 
-import com.dario.hacall.network.models.*
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.*
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
+/** The call WebSocket as the engine sees it; faked in tests. */
+interface CallSocket {
+    fun open(listener: Listener)
+    fun send(text: String): Boolean
+    fun send(bytes: ByteArray): Boolean
+    fun close()
+
+    interface Listener {
+        fun onText(text: String)
+        fun onBinary(bytes: ByteArray)
+        /** Called once when the socket is gone; [error] is null for a normal close. */
+        fun onClosed(error: Throwable?)
+    }
+}
+
+/** OkHttp-backed [CallSocket]. [url] carries the call token: never log it. */
 class WebSocketCallClient(
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .pingInterval(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
-) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-    private var webSocket: WebSocket? = null
-    private val _isConnected = AtomicBoolean(false)
+    private val url: String,
+    private val client: OkHttpClient = sharedClient
+) : CallSocket {
 
-    private val _incomingMessages = MutableSharedFlow<CallMessage>(extraBufferCapacity = 64)
-    val incomingMessages: SharedFlow<CallMessage> = _incomingMessages.asSharedFlow()
+    private var ws: WebSocket? = null
 
-    private val _incomingAudio = MutableSharedFlow<ByteArray>(extraBufferCapacity = 128)
-    val incomingAudio: SharedFlow<ByteArray> = _incomingAudio.asSharedFlow()
-
-    private val _connectionState = MutableSharedFlow<WebSocketState>(replay = 1, extraBufferCapacity = 16)
-    val connectionState: SharedFlow<WebSocketState> = _connectionState.asSharedFlow()
-
-    enum class WebSocketState {
-        DISCONNECTED, CONNECTING, CONNECTED, FAILED, CLOSED
-    }
-
-    fun isConnected(): Boolean = _isConnected.get()
-
-    fun connect(baseUrl: String, callId: String, token: String = "") {
-        val wsUrl = when {
-            baseUrl.startsWith("ws://") || baseUrl.startsWith("wss://") -> {
-                if (baseUrl.contains("/api/call/ws/")) baseUrl else baseUrl.trimEnd('/') + "/api/call/ws/$callId"
-            }
-            baseUrl.startsWith("https://") -> {
-                val converted = baseUrl.replace("https://", "wss://")
-                if (converted.contains("/api/call/ws/")) converted else converted.trimEnd('/') + "/api/call/ws/$callId"
-            }
-            else -> {
-                val converted = baseUrl.replace("http://", "ws://")
-                if (converted.contains("/api/call/ws/")) converted else converted.trimEnd('/') + "/api/call/ws/$callId"
-            }
-        }
-
-        val requestBuilder = Request.Builder().url(wsUrl)
-        if (token.isNotBlank()) {
-            requestBuilder.addHeader("Authorization", "Bearer $token")
-        }
-        val request = requestBuilder.build()
-
-        _connectionState.tryEmit(WebSocketState.CONNECTING)
-
-        webSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                _isConnected.set(true)
-                _connectionState.tryEmit(WebSocketState.CONNECTED)
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                try {
-                    val element = json.parseToJsonElement(text).jsonObject
-                    val type = element["type"]?.jsonPrimitive?.content
-                    val message: CallMessage? = when (type) {
-                        "call_start" -> json.decodeFromString<CallStartMessage>(text)
-                        "call_ready" -> json.decodeFromString<CallReadyMessage>(text)
-                        "audio_config" -> json.decodeFromString<AudioConfigMessage>(text)
-                        "transcription" -> json.decodeFromString<TranscriptionMessage>(text)
-                        "action_proposed" -> json.decodeFromString<ActionProposedMessage>(text)
-                        "action_executed" -> json.decodeFromString<ActionExecutedMessage>(text)
-                        "call_end" -> json.decodeFromString<CallEndMessage>(text)
-                        else -> null
-                    }
-                    message?.let { _incomingMessages.tryEmit(it) }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                _incomingAudio.tryEmit(bytes.toByteArray())
-            }
-
+    override fun open(listener: CallSocket.Listener) {
+        ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) = listener.onText(text)
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = listener.onBinary(bytes.toByteArray())
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, reason)
+                webSocket.close(1000, null)
             }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _isConnected.set(false)
-                _connectionState.tryEmit(WebSocketState.CLOSED)
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                _isConnected.set(false)
-                _connectionState.tryEmit(WebSocketState.FAILED)
-            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(null)
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = listener.onClosed(t)
         })
     }
 
-    fun sendAudioChunk(chunk: ByteArray): Boolean {
-        if (!_isConnected.get()) return false
-        val byteString = chunk.toByteString(0, chunk.size)
-        return webSocket?.send(byteString) ?: false
+    override fun send(text: String) = ws?.send(text) ?: false
+
+    override fun send(bytes: ByteArray) = ws?.send(bytes.toByteString()) ?: false
+
+    override fun close() {
+        ws?.close(1000, null)
     }
 
-    fun sendCallStart(callId: String, clientVersion: String = "1.0.0"): Boolean {
-        val msg = CallStartMessage(callId = callId, clientVersion = clientVersion)
-        return sendTextMessage(json.encodeToString(msg))
-    }
-
-    fun sendAudioConfig(sampleRate: Int = 16000, chunkSize: Int = 1024): Boolean {
-        val msg = AudioConfigMessage(sampleRate = sampleRate, chunkSize = chunkSize)
-        return sendTextMessage(json.encodeToString(msg))
-    }
-
-    fun sendTranscription(text: String, isFinal: Boolean): Boolean {
-        val msg = TranscriptionMessage(sender = "user", text = text, isFinal = isFinal)
-        return sendTextMessage(json.encodeToString(msg))
-    }
-
-    fun sendCallEnd(reason: String, errorMessage: String? = null): Boolean {
-        val msg = CallEndMessage(reason = reason, errorMessage = errorMessage)
-        val sent = sendTextMessage(json.encodeToString(msg))
-        disconnect()
-        return sent
-    }
-
-    private fun sendTextMessage(text: String): Boolean {
-        if (!_isConnected.get()) return false
-        return webSocket?.send(text) ?: false
-    }
-
-    fun disconnect() {
-        _isConnected.set(false)
-        try {
-            webSocket?.close(1000, "Normal termination")
-        } catch (e: Exception) {
-            e.printStackTrace()
-        } finally {
-            webSocket = null
-            _connectionState.tryEmit(WebSocketState.DISCONNECTED)
+    companion object {
+        private val sharedClient by lazy {
+            OkHttpClient.Builder()
+                .pingInterval(10, TimeUnit.SECONDS) // detects a dead network within ~10 s
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .build()
         }
     }
 }
