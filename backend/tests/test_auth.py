@@ -75,3 +75,12 @@ async def test_call_token_wrong_call(store):
         await consume_call_token(store, "nope", tok, 50.0)
     with pytest.raises(PermissionError):
         await consume_call_token(store, "c1", "bad", 50.0)
+
+
+async def test_call_token_concurrent_consume_single_success(store):
+    import asyncio
+    tok = await _call(store)
+    res = await asyncio.gather(*(consume_call_token(store, "c1", tok, 50.0) for _ in range(2)),
+                               return_exceptions=True)
+    assert sum(isinstance(r, PermissionError) for r in res) == 1
+    assert sum(getattr(r, "call_id", None) == "c1" for r in res) == 1

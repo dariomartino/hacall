@@ -47,10 +47,6 @@ def new_call_token() -> tuple[str, str]:
 
 
 async def consume_call_token(store: Store, call_id: str, token: str, now: float) -> CallRecord:
-    call = await store.get_call(call_id)
-    if (call is None or call.token_used or now > call.token_expires_at
-            or not hmac.compare_digest(call.call_token_hash, hash_secret(token))):
+    if not await store.mark_token_used(call_id, hash_secret(token), now):
         raise PermissionError("invalid_call_token")
-    await store.update_call(call_id, token_used=True)
-    call.token_used = True
-    return call
+    return await store.get_call(call_id)

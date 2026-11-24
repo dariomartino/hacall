@@ -12,3 +12,8 @@ A, N, M = Intent.AFFIRMATIVE, Intent.NEGATIVE, Intent.AMBIGUOUS
 ])
 def test_intent(text, expected):
     assert parse_confirmation_intent(text) is expected
+
+
+def test_no_irrigation_special_case():
+    # "annulla" is a plain negative now; the old hardcoded irrigation exception is gone
+    assert parse_confirmation_intent("sì, annulla l'irrigazione") is N

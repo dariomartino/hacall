@@ -171,6 +171,13 @@ class Store:
             sets = ", ".join(f"{k} = ?" for k in f)
             await self._run(f"UPDATE calls SET {sets} WHERE call_id = ?", *f.values(), call_id)
 
+    async def mark_token_used(self, call_id: str, token_hash: str, now: float) -> bool:
+        # atomic single-use: SQL match on a 256-bit hash, one row changes at most once
+        cur = await self._run(
+            "UPDATE calls SET token_used = 1 WHERE call_id = ? AND call_token_hash = ? "
+            "AND token_used = 0 AND token_expires_at >= ?", call_id, token_hash, now)
+        return cur.rowcount == 1
+
     async def get_call(self, call_id: str) -> CallRecord | None:
         r = await self._one("SELECT * FROM calls WHERE call_id = ?", call_id)
         return _call(r) if r else None
