@@ -48,6 +48,8 @@ class CallService:
                          allowed_actions: list[AllowedAction], persona_id: str | None,
                          voice_profile: str | None, level: str = "urgente") -> str:
         store, settings, pusher = self.deps.store, self.deps.settings, self.deps.pusher
+        if voice_profile and voice_profile not in {p.name for p in settings.voice_profiles}:
+            raise ValueError("unknown_voice_profile")
         if pusher is None:
             raise RuntimeError("push_unavailable")
         if self._active:
@@ -66,7 +68,7 @@ class CallService:
                 profile = get_profile(settings, None)
             token, token_hash = new_call_token()
             now = time.time()
-            pid = persona.id if persona else persona_id
+            pid = persona.id if persona else None  # never store or push an unknown id
             await store.create_call(CallRecord(
                 call_id=call_id, title=title, context=context, persona_id=pid, voice_profile=profile.name,
                 status="ringing", call_token_hash=token_hash, token_expires_at=now + CALL_TOKEN_TTL,
@@ -97,8 +99,9 @@ class CallService:
         except PermissionError:
             await websocket.close(4401)
             return
-        timer = self._timers.pop(call_id, None)
-        if timer is None or call.status != "ringing":
+        # claim only a ringing call: popping first could orphan a live timer and leak the slot
+        timer = self._timers.pop(call_id, None) if call.status == "ringing" else None
+        if timer is None:
             await websocket.close(4409)
             return
         timer.cancel()

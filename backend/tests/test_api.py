@@ -16,7 +16,7 @@ from hacall.settings import Settings, VoiceProfile
 from hacall.store import Store
 from tests.fake_ha import TOKEN, FakeHA
 from tests.fake_push import FakePusher
-from tests.test_bot import FakeRealtimeLLM
+from tests.fake_llm import FakeRealtimeLLM
 
 CODE = "12345678"
 
@@ -45,7 +45,7 @@ def _reset_pair_limiter():
 
 @pytest.fixture
 def env(tmp_path, ha_server):
-    env = SimpleNamespace(script=None, pusher=FakePusher(), ha=ha_server, deps=None)
+    env = SimpleNamespace(script=None, pusher=FakePusher(), ha=ha_server, deps=None, ha_token=TOKEN)
 
     async def factory():
         settings = Settings(public_url="https://x", pairing_code=CODE, openai_api_key="sk-test",
@@ -54,7 +54,7 @@ def env(tmp_path, ha_server):
                             default_voice_profile="std", ha_url=ha_server.url, ha_token=TOKEN,
                             data_dir=tmp_path)
         store = await Store.open(tmp_path / "hacall.db")
-        env.deps = Deps(settings=settings, store=store, ha=HAClient(ha_server.url, TOKEN),
+        env.deps = Deps(settings=settings, store=store, ha=HAClient(ha_server.url, env.ha_token),
                         pusher=env.pusher,
                         llm_factory=lambda profile, s, prompt: FakeRealtimeLLM(env.script))
         return env.deps
@@ -328,3 +328,82 @@ def test_startup_fails_stale_calls(env):
         call = get_call(c, h, call_id)
         assert (call["status"], call["end_reason"]) == ("failed", "restart")
         start(c, h, env)
+
+
+PERSONA = {"id": "p1", "name": "U", "ai_name": "Jarvis", "tone": "formale",
+           "voice_profile": None, "is_default": False}
+API_ROUTES = sorted((m, r.path) for r in create_app(None).routes
+                    if r.path.startswith("/api") and r.path != "/api/pair" for m in r.methods)
+
+
+def test_docs_routes_disabled(env):
+    with client(env) as c:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert c.get(path).status_code == 404
+
+
+@pytest.mark.parametrize("method,path", API_ROUTES)
+def test_all_api_routes_require_auth(env, method, path):
+    url = path.replace("{call_id}", "x")
+    with client(env) as c:
+        for headers in ({}, {"Authorization": "Bearer nope"}):
+            r = c.request(method, url, json={}, headers=headers)
+            assert (r.status_code, r.json()) == (401, {"detail": "unauthorized"})
+
+
+def test_ha_auth_failure_degraded_start(env):
+    env.ha_token = "wrong"
+    with client(env) as c:
+        assert c.get("/health").json() == {"ok": True, "ha_connected": False}
+        pair(c)
+
+
+def test_personas_validation(env):
+    with client(env) as c:
+        h, other = pair(c), pair(c, fcm=None)
+        assert c.put("/api/personas", json=[PERSONA], headers=other).status_code == 204
+        r = c.put("/api/personas", json=[PERSONA], headers=h)
+        assert (r.status_code, r.json()) == (400, {"detail": "invalid_personas"})
+        r = c.put("/api/personas", json=[{**PERSONA, "id": "a"}, {**PERSONA, "id": "a"}], headers=h)
+        assert (r.status_code, r.json()) == (400, {"detail": "invalid_personas"})
+        for bad in ([{**PERSONA, "id": f"x{i}"} for i in range(21)],
+                    [{**PERSONA, "id": "x" * 65}], [{**PERSONA, "name": "n" * 61}],
+                    [{**PERSONA, "ai_name": "n" * 61}], [{**PERSONA, "tone": "rude"}]):
+            r = c.put("/api/personas", json=bad, headers=h)
+            assert (r.status_code, r.json()) == (422, {"detail": "invalid_request"})
+        assert c.put("/api/personas", json=[{**PERSONA, "id": f"x{i}"} for i in range(20)],
+                     headers=h).status_code == 204
+
+
+def test_unknown_persona_is_not_pushed(env):
+    with client(env) as c:
+        h = pair(c)
+        call_id, _ = start(c, h, env, persona_id="ghost")
+        assert env.pusher.sent[-1][1]["persona_id"] == ""
+        assert get_call(c, h, call_id)["persona_id"] is None
+
+
+def test_unknown_voice_profile_422(env):
+    with client(env) as c:
+        h = pair(c)
+        r = c.post("/api/calls/test", json={"voice_profile": "nope"}, headers=h)
+        assert (r.status_code, r.json()) == (422, {"detail": "unknown_voice_profile"})
+        assert env.pusher.sent == []
+        start(c, h, env)  # the slot was not taken
+
+
+def test_validation_error_is_a_string(env):
+    with client(env) as c:
+        r = c.post("/api/pair", json={})
+        assert (r.status_code, r.json()) == (422, {"detail": "invalid_request"})
+
+
+def test_body_too_large_413(env):
+    big = b'{"code":"' + b"1" * (64 * 1024) + b'","device_name":"x"}'
+    with client(env) as c:
+        r = c.post("/api/pair", content=big, headers={"Content-Type": "application/json"})
+        assert (r.status_code, r.json()) == (413, {"detail": "too_large"})
+        streamed = c.post("/api/pair", content=iter([big[:1000], big[1000:]]),
+                          headers={"Content-Type": "application/json"})
+        assert (streamed.status_code, streamed.json()) == (413, {"detail": "too_large"})
+        assert c.post("/api/pair", json={"code": CODE, "device_name": "x"}).status_code == 200
