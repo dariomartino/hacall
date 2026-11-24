@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.HACall" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/ha_primary</item>
+        <item name="android:colorPrimaryDark">@color/ha_primary_variant</item>
+        <item name="android:colorAccent">@color/ha_accent</item>
+        <item name="android:windowBackground">@color/ha_background</item>
+    </style>
+
+    <style name="Theme.HACall.FullScreenCall" parent="Theme.HACall" />
+</resources>

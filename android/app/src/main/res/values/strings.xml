@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HA Voice Call</string>
+    <string name="channel_incoming_call">Chiamate in Arrivo</string>
+    <string name="channel_incoming_call_desc">Notifiche per chiamate vocali in arrivo da Home Assistant</string>
+    <string name="channel_active_call">Chiamata Attiva</string>
+    <string name="channel_active_call_desc">Indicatore di chiamata vocale in corso</string>
+    <string name="channel_missed_call">Chiamate Perse</string>
+    <string name="channel_missed_call_desc">Notifiche di chiamate non risposte o perse</string>
+    <string name="action_answer">Rispondi</string>
+    <string name="action_reject">Rifiuta</string>
+    <string name="action_hangup">Termina</string>
+    <string name="active_call_ongoing">Chiamata vocale in corso</string>
+    <string name="call_missed_title">Chiamata Persa</string>
+    <string name="call_missed_busy">Chiamata non riuscita (linea occupata)</string>
+    <string name="default_caller_title">Home Assistant</string>
+</resources>
