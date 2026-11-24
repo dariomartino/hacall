@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from pipecat.frames.frames import (
+    InputAudioRawFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
@@ -25,7 +26,9 @@ from pipecat.services.openai.realtime import events
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from pipecat.utils.time import time_now_iso8601
 
-from hacall.bot import Deps, build_system_prompt, run_call
+from pipecat.tests.utils import run_test
+
+from hacall.bot import Deps, _AppInput, build_system_prompt, run_call
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import CallRecord, Persona
 from hacall.tools import AllowedAction, CallScope
@@ -45,6 +48,7 @@ class FakeRealtimeLLM(FrameProcessor):
         self._script = script
         self._started = False
         self._stops = 0
+        self.audio_frames = 0
         self._tick = asyncio.Event()
 
     def register_function(self, name, handler):
@@ -64,6 +68,8 @@ class FakeRealtimeLLM(FrameProcessor):
                 self.create_task(self._script(self))
         elif isinstance(frame, UserStoppedSpeakingFrame):
             self._stops += 1
+        elif isinstance(frame, InputAudioRawFrame):
+            self.audio_frames += 1
         self._tick.set()
 
     async def _until(self, pred):
@@ -154,11 +160,11 @@ def make_call():
 SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.unlock", "lock.porta")])
 
 
-def run(script=None, factory=None, client_steps=None):
+def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0):
     """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps)."""
     llm = FakeRealtimeLLM(script)
     deps = Deps(settings=make_settings(), store=FakeStore(), ha=FakeHA(), pusher=None,
-                llm_factory=factory or (lambda profile, settings, prompt: llm))
+                llm_factory=factory or (lambda profile, settings, prompt: llm), idle_timeout_secs=idle)
     reasons = []
     done = threading.Event()
     app = FastAPI()
@@ -167,7 +173,7 @@ def run(script=None, factory=None, client_steps=None):
     async def ws(websocket: WebSocket):
         await websocket.accept()
         try:
-            reasons.append(await run_call(websocket, make_call(), deps, SCOPE))
+            reasons.append(await run_call(websocket, make_call(), deps, scope))
         finally:
             done.set()
 
@@ -334,4 +340,70 @@ def test_end_call_waits_for_assistant_turn():
     i = msgs.index({"type": "transcript", "role": "assistant", "text": "Ciao Dario, a presto", "final": True})
     assert msgs[i + 1:] == [{"type": "hangup", "reason": "completed"}]
     assert ("c1", "assistant", "Ciao Dario, a presto") in deps.store.transcripts
+    assert reason == "completed"
+
+
+def test_system_prompt_without_persona_reads_well():
+    prompt = build_system_prompt(None, "Porta aperta", "", [], datetime(2026, 11, 24, 18, 30))
+    assert prompt.startswith("Sei l'assistente vocale di Home Assistant.")
+
+
+def test_setup_failure_after_factory_hangs_up():
+    bad = CallScope(entities=[], allowed_actions=[AllowedAction("lock.unlock", "lock.porta", {"area_id": "x"})])
+    msgs, reason, _, _ = run(scope=bad)
+    assert msgs == [{"type": "hangup", "reason": "ai_unavailable"}]
+    assert reason == "failed"
+
+
+def test_idle_timeout_sends_hangup():
+    msgs, reason, _, _ = run(idle=0.5)
+    assert msgs[-1] == {"type": "hangup", "reason": "timeout"}
+    assert reason == "timeout"
+
+
+def test_surplus_item_poisons_ledger():
+    # Two items for one turn (e.g. one OpenAI committed on its own): the surplus must never
+    # carry the pre-request "sì" onto the post-request turn.
+    async def script(llm):
+        await llm.user_turn()
+        await llm.audio_item("i1")
+        await llm.audio_item("i2")
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
+        await llm.user_turn()
+        await llm.transcript("i1", "apri la porta")
+        await llm.transcript("i2", "sì")
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta", confirm=True)
+        await llm.call("end_call")
+
+    _, _, llm, deps = run(script)
+    assert llm.results[1]["status"] == "rejected"
+    assert deps.ha.calls == []
+
+
+async def test_audio_before_ready_is_dropped():
+    audio = InputAudioRawFrame(audio=bytes(640), sample_rate=16000, num_channels=1)
+
+    async def hangup(_reason):
+        pass
+
+    gate = _AppInput(hangup)
+    down, _ = await run_test(gate, frames_to_send=[audio], expected_down_frames=[])
+    gate.ready = True
+    down, _ = await run_test(gate, frames_to_send=[audio], expected_down_frames=[InputAudioRawFrame])
+
+
+def test_audio_reaches_llm_once_ai_has_spoken():
+    async def script(llm):
+        await llm.say("Ciao Dario")
+        await llm._until(lambda: llm.audio_frames > 0)
+        await llm.call("end_call")
+
+    def steps(ws_, msgs):
+        while (m := ws_.receive_json())["type"] != "transcript":  # the AI's first turn is over
+            msgs.append(m)
+        msgs.append(m)
+        ws_.send_bytes(bytes(640))
+
+    msgs, reason, llm, _ = run(script, client_steps=steps)
+    assert llm.audio_frames > 0
     assert reason == "completed"
