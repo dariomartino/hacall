@@ -158,6 +158,7 @@ class ActiveCallViewModel(
     }
 
     private fun answerCall() {
+        if (_uiState.value.callState != CallState.RINGING) return
         val s = _uiState.value
         HACallConnectionManager.answer(appContext(), AnsweredCall(s.callId, callToken, personaId, s.title))
         _uiState.update { it.copy(callState = CallState.ACTIVE) }
@@ -166,6 +167,7 @@ class ActiveCallViewModel(
     }
 
     private fun declineCall() {
+        if (_uiState.value.callState != CallState.RINGING) return
         durationTimerJob?.cancel()
         visualizerJob?.cancel()
         HACallConnectionManager.reject(appContext(), _uiState.value.callId)
@@ -176,7 +178,7 @@ class ActiveCallViewModel(
     private fun endCall() {
         durationTimerJob?.cancel()
         visualizerJob?.cancel()
-        HACallConnectionManager.endActiveCall()
+        HACallConnectionManager.endActiveCall(appContext(), _uiState.value.callId)
         _uiState.update { it.copy(callState = CallState.DISCONNECTED) }
         persistCallRecord("COMPLETED")
     }

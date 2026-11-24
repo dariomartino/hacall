@@ -24,14 +24,7 @@ class CallActionReceiver : BroadcastReceiver() {
                 // Decline runs on the manager's IO scope; not held via goAsync to avoid a receiver ANR.
                 HACallConnectionManager.reject(context, callId)
             }
-            ACTION_HANGUP_CALL -> {
-                val conn = HACallConnectionManager.getActiveConnection()
-                if (conn != null && conn.callId == callId) {
-                    conn.onDisconnect()
-                } else {
-                    CallNotificationManager.getInstance(context).cancelActiveCallForeground()
-                }
-            }
+            ACTION_HANGUP_CALL -> HACallConnectionManager.endActiveCall(context, callId)
         }
     }
 }

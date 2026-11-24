@@ -89,7 +89,10 @@ object HACallConnectionManager {
             conn.onAnswer()
         } else {
             markAnswered(call)
-            CallNotificationManager.getInstance(context).cancelRingingNotification(call.callId)
+            val notifications = CallNotificationManager.getInstance(context)
+            notifications.cancelRingingNotification(call.callId)
+            // Same as HACallConnection.onAnswer: an ongoing call notification for the in-call phase.
+            notifications.startActiveCallForeground(call.callId, call.title)
             notifyCallAnswered(call.callId)
         }
     }
@@ -109,8 +112,15 @@ object HACallConnectionManager {
         return decline(callId, "rejected")
     }
 
+    /** Requests a decline; replaceable so tests can record declines instead of hitting the network. */
+    fun decline(callId: String, reason: String): Job = declineAction(callId, reason)
+
     /** POST /api/calls/{id}/decline off the caller's thread; failures are only logged (backend times out at 60 s). */
-    fun decline(callId: String, reason: String): Job = scope.launch {
+    val restDecline: (String, String) -> Job = { callId, reason -> restDeclineJob(callId, reason) }
+
+    @Volatile var declineAction: (String, String) -> Job = restDecline
+
+    private fun restDeclineJob(callId: String, reason: String): Job = scope.launch {
         try {
             val prefs = HACallApp.userPreferences
             val key = prefs.deviceKey ?: return@launch
@@ -150,8 +160,15 @@ object HACallConnectionManager {
         _callEvents.tryEmit(CallEvent.AudioStateChanged(isMuted, route))
     }
 
-    fun endActiveCall() {
-        _activeConnection.value?.onDisconnect()
+    /** Hangs up via the Telecom connection, or ends a fallback call (no connection) directly. */
+    fun endActiveCall(context: Context, callId: String) {
+        val conn = getActiveConnection()
+        if (conn != null && conn.callId == callId) {
+            conn.onDisconnect()
+            return
+        }
+        CallNotificationManager.getInstance(context).cancelActiveCallForeground()
+        notifyCallDisconnected(callId)
     }
 
     fun answerActiveCall() {

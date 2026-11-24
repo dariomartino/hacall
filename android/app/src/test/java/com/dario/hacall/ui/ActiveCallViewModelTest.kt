@@ -68,6 +68,19 @@ class ActiveCallViewModelTest {
     }
 
     @Test
+    fun testAnswerAndDeclineIgnoredUnlessRinging() = runTest {
+        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
+        viewModel.initializeCall("call-dbl", isIncoming = true)
+
+        viewModel.onEvent(ActiveCallUiEvent.AnswerCall)
+        viewModel.onEvent(ActiveCallUiEvent.DeclineCall)
+
+        assertThat(viewModel.uiState.value.callState).isEqualTo(CallState.ACTIVE)
+        coVerify(exactly = 0) { mockCallHistoryDao.insertCall(match { it.status == "REJECTED" }) }
+        viewModel.onEvent(ActiveCallUiEvent.EndCall)
+    }
+
+    @Test
     fun testDeclineCallTransitionsToDisconnectedAndPersists() = runTest {
         val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
         viewModel.initializeCall("call-123", isIncoming = true)

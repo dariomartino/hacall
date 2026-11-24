@@ -100,9 +100,17 @@ class HACallConnectionTest {
 
     private val ctx: android.content.Context = androidx.test.core.app.ApplicationProvider.getApplicationContext()
 
+    private val declines = mutableListOf<Pair<String, String>>()
+
+    @org.junit.Before
+    fun fakeDecline() {
+        HACallConnectionManager.declineAction = { id, reason -> declines += id to reason; kotlinx.coroutines.Job() }
+    }
+
     @org.junit.After
     fun clearManager() {
         HACallConnectionManager.setActiveConnection(null)
+        HACallConnectionManager.declineAction = HACallConnectionManager.restDecline
     }
 
     @Test
@@ -134,6 +142,23 @@ class HACallConnectionTest {
         HACallConnectionManager.setActiveConnection(other)
         assertThat(HACallConnectionManager.reject(ctx, "r-5")).isNotNull()
         assertThat(other.state).isEqualTo(Connection.STATE_RINGING)
+        assertThat(declines).containsExactly("r-5" to "rejected")
+    }
+
+    @Test
+    fun rejectViaConnectionDeclinesOnce() {
+        val conn = HACallConnection(callId = "r-6", ruleTitle = "x").apply { setRinging() }
+        HACallConnectionManager.setActiveConnection(conn)
+        HACallConnectionManager.reject(ctx, "r-6")
+        assertThat(declines).containsExactly("r-6" to "rejected")
+    }
+
+    @Test
+    fun fallbackAnswerThenEndClearsAnsweredCall() {
+        HACallConnectionManager.answer(ctx, AnsweredCall("r-7", "tok-7", null, "x"))
+        assertThat(HACallConnectionManager.answeredCall.value?.callId).isEqualTo("r-7")
+        HACallConnectionManager.endActiveCall(ctx, "r-7")
+        assertThat(HACallConnectionManager.answeredCall.value).isNull()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
