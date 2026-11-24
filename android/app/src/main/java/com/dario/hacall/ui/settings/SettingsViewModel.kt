@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dario.hacall.HACallApp
 import com.dario.hacall.data.preferences.DEFAULT_BACKEND_URL
+import com.dario.hacall.data.preferences.SecureStoreUnavailableException
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.BackendApi
 import com.dario.hacall.network.BackendException
@@ -94,6 +95,7 @@ class SettingsViewModel(
     }
 
     private fun errorMessage(e: Throwable, pairing: Boolean): String = when {
+        e is SecureStoreUnavailableException -> "Archivio sicuro non disponibile, riprova"
         e is IllegalArgumentException -> "URL non valido"
         e is IOException -> "Backend non raggiungibile"
         e is BackendException && pairing && e.code == 401 -> "Codice errato"

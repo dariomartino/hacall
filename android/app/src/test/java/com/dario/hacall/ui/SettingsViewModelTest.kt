@@ -1,5 +1,6 @@
 package com.dario.hacall.ui
 
+import com.dario.hacall.data.preferences.SecureStoreUnavailableException
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.data.preferences.UserSettings
 import com.dario.hacall.network.BackendApi
@@ -81,6 +82,16 @@ class SettingsViewModelTest {
         val v = vm()
         v.onEvent(SettingsUiEvent.Pair)
         assertThat(v.uiState.value.feedbackMessage).isEqualTo("URL non valido")
+    }
+
+    @Test
+    fun secureStoreFailureShowsItalianMessage() = runTest {
+        coEvery { unpairedApi.pair(any(), any()) } returns "key1"
+        every { prefs.deviceKey = any() } throws SecureStoreUnavailableException(IllegalStateException())
+        val v = vm()
+        v.onEvent(SettingsUiEvent.Pair)
+        assertThat(v.uiState.value.feedbackMessage).isEqualTo("Archivio sicuro non disponibile, riprova")
+        assertThat(v.uiState.value.paired).isFalse()
     }
 
     @Test

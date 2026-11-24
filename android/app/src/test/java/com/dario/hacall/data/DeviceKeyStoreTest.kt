@@ -3,6 +3,7 @@ package com.dario.hacall.data
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.dario.hacall.data.preferences.EncryptedDeviceKeyStore
+import com.dario.hacall.data.preferences.SecureStoreUnavailableException
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,5 +39,18 @@ class DeviceKeyStoreTest {
         store.set("k2")
         assertThat(deleted).isEqualTo(1)
         assertThat(store.get()).isEqualTo("k2")
+    }
+
+    @Test
+    fun persistentFailureThrowsMappedExceptionNotCrash() {
+        var deleted = 0
+        val store = EncryptedDeviceKeyStore(
+            create = { throw IllegalStateException("always") },
+            deleteFile = { deleted++ }
+        )
+        assertThat(store.get()).isNull()
+        val e = runCatching { store.set("k") }.exceptionOrNull()
+        assertThat(e).isInstanceOf(SecureStoreUnavailableException::class.java)
+        assertThat(deleted).isAtLeast(2)
     }
 }

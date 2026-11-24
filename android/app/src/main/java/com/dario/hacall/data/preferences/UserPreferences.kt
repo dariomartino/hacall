@@ -38,6 +38,8 @@ interface DeviceKeyStore {
     fun set(value: String?)
 }
 
+class SecureStoreUnavailableException(cause: Throwable) : Exception("secure store unavailable", cause)
+
 /**
  * Self-healing: after a backup restore the prefs file can survive without its Keystore key.
  * Any failure deletes the file and behaves as unpaired, so the user just re-pairs.
@@ -84,7 +86,12 @@ class EncryptedDeviceKeyStore(
             open().edit().putString(KEY, value).apply()
         } catch (e: Exception) {
             heal()
-            open().edit().putString(KEY, value).apply()
+            try {
+                open().edit().putString(KEY, value).apply()
+            } catch (e2: Exception) {
+                heal()
+                throw SecureStoreUnavailableException(e2)
+            }
         }
     }
 
