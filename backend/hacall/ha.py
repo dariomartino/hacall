@@ -106,12 +106,14 @@ class HAClient:
                 if reply.get("type") != "auth_ok":
                     raise HAAuthError(reply.get("message", "auth failed"))
                 # Reader must run to resolve the commands below.
+                self._states = {}
                 self._reader = asyncio.create_task(self._read(self._ws))
                 self.connected = True
                 # Subscribe first so no change is lost between get_states and subscribe.
                 await self._command({"type": "subscribe_events", "event_type": "state_changed"})
                 states = await self._command({"type": "get_states"})
-                self._states = {s["entity_id"]: s for s in states}
+                # events that arrived while get_states was in flight are newer than the snapshot
+                self._states = {**{s["entity_id"]: s for s in states}, **self._states}
         except BaseException:
             if self._reader:
                 self._reader.cancel()
