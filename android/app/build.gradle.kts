@@ -5,6 +5,13 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Firebase is initialised only when google-services.json is present.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    logger.warn("WARNING: app/google-services.json missing: Firebase/FCM disabled in this build")
+}
+
 android {
     namespace = "com.dario.hacall"
     compileSdk = 34
@@ -120,6 +127,8 @@ dependencies {
 
     // --- Firebase Cloud Messaging ---
     implementation("com.google.firebase:firebase-messaging-ktx:23.4.1")
+
+    implementation("androidx.security:security-crypto:1.0.0")
 
     // --- Debugging UI Tools ---
     debugImplementation("androidx.compose.ui:ui-tooling")

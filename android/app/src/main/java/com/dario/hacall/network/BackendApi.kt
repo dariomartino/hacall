@@ -1,0 +1,150 @@
+package com.dario.hacall.network
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+class BackendException(val code: Int, val detail: String) : Exception("HTTP $code: $detail")
+
+@Serializable
+data class PersonaDto(
+    val id: String,
+    val name: String,
+    @SerialName("ai_name") val aiName: String,
+    val tone: String,
+    @SerialName("voice_profile") val voiceProfile: String? = null,
+    @SerialName("is_default") val isDefault: Boolean = false
+)
+
+@Serializable
+data class VoiceProfileDto(val name: String, val type: String, val model: String, val voice: String)
+
+@Serializable
+data class VoiceProfilesDto(val profiles: List<VoiceProfileDto>, val default: String)
+
+@Serializable
+data class CallDto(
+    @SerialName("call_id") val callId: String,
+    val title: String = "",
+    val context: String = "",
+    @SerialName("persona_id") val personaId: String? = null,
+    @SerialName("voice_profile") val voiceProfile: String? = null,
+    val status: String,
+    @SerialName("created_at") val createdAt: Double = 0.0,
+    @SerialName("answered_at") val answeredAt: Double? = null,
+    @SerialName("ended_at") val endedAt: Double? = null,
+    @SerialName("end_reason") val endReason: String? = null
+)
+
+@Serializable
+data class TranscriptLineDto(val role: String, val text: String, val ts: Double = 0.0)
+
+@Serializable
+data class ActionDto(
+    val service: String,
+    @SerialName("entity_id") val entityId: String? = null,
+    val status: String = "",
+    val message: String = "",
+    val ts: Double = 0.0
+)
+
+@Serializable
+data class CallDetailDto(
+    @SerialName("call_id") val callId: String,
+    val title: String = "",
+    val context: String = "",
+    @SerialName("persona_id") val personaId: String? = null,
+    @SerialName("voice_profile") val voiceProfile: String? = null,
+    val status: String,
+    @SerialName("created_at") val createdAt: Double = 0.0,
+    @SerialName("answered_at") val answeredAt: Double? = null,
+    @SerialName("ended_at") val endedAt: Double? = null,
+    @SerialName("end_reason") val endReason: String? = null,
+    val transcript: List<TranscriptLineDto> = emptyList(),
+    val actions: List<ActionDto> = emptyList()
+)
+
+@Serializable private data class PairReq(val code: String, @SerialName("device_name") val deviceName: String)
+@Serializable private data class PairResp(@SerialName("device_key") val deviceKey: String)
+@Serializable private data class TokenReq(val token: String)
+@Serializable private data class TestCallReq(
+    @SerialName("persona_id") val personaId: String?,
+    @SerialName("voice_profile") val voiceProfile: String?
+)
+@Serializable private data class TestCallResp(@SerialName("call_id") val callId: String)
+@Serializable private data class DeclineReq(val reason: String)
+
+class BackendApi(
+    baseUrl: String,
+    private val deviceKey: String?,
+    private val client: OkHttpClient
+) {
+    private val base = baseUrl.trimEnd('/')
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val jsonType = "application/json".toMediaType()
+
+    // Network failures surface as IOException; BackendException is for HTTP errors.
+    private suspend fun execute(
+        method: String,
+        path: String,
+        body: String? = null
+    ): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url((base + path).toHttpUrl())
+        deviceKey?.let { builder.header("Authorization", "Bearer $it") }
+        builder.method(method, body?.toRequestBody(jsonType))
+        client.newCall(builder.build()).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw BackendException(resp.code, errorDetail(text, resp.message))
+            text
+        }
+    }
+
+    private fun errorDetail(body: String, fallback: String): String =
+        runCatching {
+            (json.parseToJsonElement(body) as JsonObject)["detail"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull() ?: fallback.ifBlank { "error" }
+
+    suspend fun pair(code: String, deviceName: String): String =
+        json.decodeFromString<PairResp>(
+            execute("POST", "/api/pair", json.encodeToString(PairReq(code, deviceName)))
+        ).deviceKey
+
+    suspend fun putFcmToken(token: String) {
+        execute("PUT", "/api/device/fcm-token", json.encodeToString(TokenReq(token)))
+    }
+
+    suspend fun putPersonas(list: List<PersonaDto>) {
+        execute("PUT", "/api/personas", json.encodeToString(ListSerializer(PersonaDto.serializer()), list))
+    }
+
+    suspend fun voiceProfiles(): VoiceProfilesDto =
+        json.decodeFromString(execute("GET", "/api/voice-profiles"))
+
+    suspend fun testCall(personaId: String?, voiceProfile: String?): String =
+        json.decodeFromString<TestCallResp>(
+            execute("POST", "/api/calls/test", json.encodeToString(TestCallReq(personaId, voiceProfile)))
+        ).callId
+
+    suspend fun decline(callId: String, reason: String) {
+        execute("POST", "/api/calls/$callId/decline", json.encodeToString(DeclineReq(reason)))
+    }
+
+    suspend fun calls(limit: Int, offset: Int): List<CallDto> =
+        json.decodeFromString(ListSerializer(CallDto.serializer()), execute("GET", "/api/calls?limit=$limit&offset=$offset"))
+
+    suspend fun call(id: String): CallDetailDto =
+        json.decodeFromString(execute("GET", "/api/calls/$id"))
+}

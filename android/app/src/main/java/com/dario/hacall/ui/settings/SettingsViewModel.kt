@@ -1,120 +1,82 @@
 package com.dario.hacall.ui.settings
 
+import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dario.hacall.HACallApp
+import com.dario.hacall.data.preferences.DEFAULT_BACKEND_URL
 import com.dario.hacall.data.preferences.UserPreferences
-import com.dario.hacall.data.preferences.UserSettings
-import kotlinx.coroutines.delay
+import com.dario.hacall.network.BackendApi
+import com.dario.hacall.network.BackendException
+import com.dario.hacall.service.fetchFcmToken
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.io.IOException
 
 data class SettingsUiState(
-    val haServerUrl: String = "http://homeassistant.local:8123",
-    val haAccessToken: String = "",
-    val aiProvider: String = "gemini",
-    val geminiApiKey: String = "",
-    val openaiApiKey: String = "",
-    val claudeApiKey: String = "",
-    val localModelUrl: String = "http://localhost:11434",
-    val audioSampleRate: Int = 16000,
-    val useLocalStt: Boolean = false,
-    val useLocalTts: Boolean = false,
-    val vibrationEnabled: Boolean = true,
-    val fcmDeviceToken: String = "",
-    val isTestingHa: Boolean = false,
-    val haTestResult: String? = null,
-    val isSaving: Boolean = false,
-    val saveSuccess: Boolean = false,
-    val feedbackMessage: String? = null,
-    val errorMessage: String? = null
+    val backendUrl: String = DEFAULT_BACKEND_URL,
+    val pairingCode: String = "",
+    val paired: Boolean = false,
+    val voiceProfiles: List<String> = emptyList(),
+    val defaultVoiceProfile: String = "",
+    val isBusy: Boolean = false,
+    val feedbackMessage: String? = null
 )
 
 sealed interface SettingsUiEvent {
-    data class HaServerUrlChanged(val url: String) : SettingsUiEvent
-    data class HaAccessTokenChanged(val token: String) : SettingsUiEvent
-    data class AiProviderChanged(val provider: String) : SettingsUiEvent
-    data class ApiKeyChanged(val provider: String, val key: String) : SettingsUiEvent
-    data class AudioSampleRateChanged(val rate: Int) : SettingsUiEvent
-    data class LocalSttToggled(val enabled: Boolean) : SettingsUiEvent
-    data class LocalTtsToggled(val enabled: Boolean) : SettingsUiEvent
-    data class VibrationToggled(val enabled: Boolean) : SettingsUiEvent
-    object TestHaConnection : SettingsUiEvent
-    object TestPushNotification : SettingsUiEvent
-    object SaveSettings : SettingsUiEvent
+    data class BackendUrlChanged(val url: String) : SettingsUiEvent
+    data class PairingCodeChanged(val code: String) : SettingsUiEvent
+    data class VoiceProfileSelected(val name: String) : SettingsUiEvent
+    object Pair : SettingsUiEvent
+    object TestCall : SettingsUiEvent
     object ClearFeedbackMessage : SettingsUiEvent
 }
 
+private val sharedClient by lazy { OkHttpClient() }
+
 class SettingsViewModel(
-    private val userPreferences: UserPreferences = HACallApp.userPreferences
+    private val userPreferences: UserPreferences = HACallApp.userPreferences,
+    private val apiFactory: (String, String?) -> BackendApi = { url, key -> BackendApi(url, key, sharedClient) },
+    private val fcmToken: suspend () -> String? = ::fetchFcmToken,
+    private val deviceName: String = Build.MODEL ?: "Android"
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SettingsUiState())
+    private val _uiState = MutableStateFlow(SettingsUiState(paired = userPreferences.deviceKey != null))
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     init {
         viewModelScope.launch {
-            userPreferences.userSettingsFlow.collect { settings ->
-                _uiState.update { current ->
-                    current.copy(
-                        haServerUrl = settings.haServerUrl,
-                        haAccessToken = settings.haAccessToken,
-                        fcmDeviceToken = settings.fcmDeviceToken,
-                        aiProvider = settings.aiProvider,
-                        geminiApiKey = settings.geminiApiKey,
-                        openaiApiKey = settings.openaiApiKey,
-                        claudeApiKey = settings.claudeApiKey,
-                        localModelUrl = settings.localModelUrl,
-                        audioSampleRate = settings.audioSampleRate,
-                        useLocalStt = settings.useLocalStt,
-                        useLocalTts = settings.useLocalTts,
-                        vibrationEnabled = settings.vibrationEnabled
-                    )
+            userPreferences.userSettingsFlow.collect { s ->
+                _uiState.update {
+                    it.copy(backendUrl = s.backendUrl, defaultVoiceProfile = s.defaultVoiceProfile)
                 }
             }
         }
+        if (_uiState.value.paired) loadVoiceProfiles()
     }
 
     fun onEvent(event: SettingsUiEvent) {
         when (event) {
-            is SettingsUiEvent.HaServerUrlChanged -> _uiState.update { it.copy(haServerUrl = event.url) }
-            is SettingsUiEvent.HaAccessTokenChanged -> _uiState.update { it.copy(haAccessToken = event.token) }
-            is SettingsUiEvent.AiProviderChanged -> _uiState.update { it.copy(aiProvider = event.provider) }
-            is SettingsUiEvent.ApiKeyChanged -> updateApiKey(event.provider, event.key)
-            is SettingsUiEvent.AudioSampleRateChanged -> _uiState.update { it.copy(audioSampleRate = event.rate) }
-            is SettingsUiEvent.LocalSttToggled -> _uiState.update { it.copy(useLocalStt = event.enabled) }
-            is SettingsUiEvent.LocalTtsToggled -> _uiState.update { it.copy(useLocalTts = event.enabled) }
-            is SettingsUiEvent.VibrationToggled -> _uiState.update { it.copy(vibrationEnabled = event.enabled) }
-            is SettingsUiEvent.TestHaConnection -> testHaConnection()
-            is SettingsUiEvent.TestPushNotification -> testPushNotification()
-            is SettingsUiEvent.SaveSettings -> saveSettings()
+            is SettingsUiEvent.BackendUrlChanged -> _uiState.update { it.copy(backendUrl = event.url) }
+            is SettingsUiEvent.PairingCodeChanged -> _uiState.update { it.copy(pairingCode = event.code) }
+            is SettingsUiEvent.VoiceProfileSelected -> {
+                _uiState.update { it.copy(defaultVoiceProfile = event.name) }
+                viewModelScope.launch { userPreferences.updateDefaultVoiceProfile(event.name) }
+            }
+            is SettingsUiEvent.Pair -> pair()
+            is SettingsUiEvent.TestCall -> testCall()
             is SettingsUiEvent.ClearFeedbackMessage -> _uiState.update { it.copy(feedbackMessage = null) }
         }
     }
 
-    private fun updateApiKey(provider: String, key: String) {
-        _uiState.update { state ->
-            when (provider.lowercase()) {
-                "gemini" -> state.copy(geminiApiKey = key)
-                "openai" -> state.copy(openaiApiKey = key)
-                "claude" -> state.copy(claudeApiKey = key)
-                "local" -> state.copy(localModelUrl = key)
-                else -> state
-            }
-        }
-    }
-
-    /**
-     * Sanitizes URL by trimming trailing slashes, rejecting bare schemes, and adding http:// or https:// if omitted.
-     */
+    /** Trims trailing slashes, rejects bare schemes, adds http:// (https:// for nabu.casa) when omitted. */
     fun sanitizeUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim().trimEnd('/')
-        if (trimmed.isBlank() || trimmed == "http:" || trimmed == "https:" || trimmed == "http:/" || trimmed == "https:/") return ""
+        if (trimmed.isBlank() || trimmed == "http:" || trimmed == "https:") return ""
         return when {
             trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
             trimmed.contains(".nabu.casa") -> "https://$trimmed"
@@ -122,53 +84,74 @@ class SettingsViewModel(
         }
     }
 
-    private fun testHaConnection() {
+    private fun errorMessage(e: Throwable, pairing: Boolean): String = when {
+        e is IOException -> "Backend non raggiungibile"
+        e is BackendException && pairing && e.code == 401 -> "Codice errato"
+        e is BackendException && e.code == 429 -> "Troppi tentativi, riprova tra 10 minuti"
+        e is BackendException && e.code == 401 -> "Dispositivo non autorizzato, associa di nuovo"
+        e is BackendException && e.code == 409 && e.detail == "busy" -> "Un'altra chiamata è già in corso"
+        e is BackendException && e.code == 409 && e.detail == "no_device" -> "Nessun dispositivo registrato per le notifiche"
+        e is BackendException && e.code == 503 -> "Notifiche push non disponibili sul server"
+        e is BackendException -> "Errore del backend (${e.code})"
+        else -> "Errore imprevisto"
+    }
+
+    private fun pair() {
+        val state = _uiState.value
+        val url = sanitizeUrl(state.backendUrl)
+        if (url.isEmpty()) {
+            _uiState.update { it.copy(feedbackMessage = "URL non valido") }
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isTestingHa = true, haTestResult = null) }
-            delay(600) // Simulate REST /api/ ping
-            val sanitized = sanitizeUrl(_uiState.value.haServerUrl)
-            _uiState.update {
-                it.copy(
-                    isTestingHa = false,
-                    haTestResult = "Connessione riuscita a $sanitized (Latenza: 26ms)",
-                    feedbackMessage = "Test connessione completato con successo"
-                )
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                val key = apiFactory(url, null).pair(state.pairingCode.trim(), deviceName)
+                userPreferences.deviceKey = key
+                userPreferences.updateBackendUrl(url)
+                _uiState.update {
+                    it.copy(paired = true, backendUrl = url, pairingCode = "", feedbackMessage = "Dispositivo associato")
+                }
+                // Pairing already succeeded: a missing/failed FCM token must not undo it.
+                runCatching { fcmToken()?.let { apiFactory(url, key).putFcmToken(it) } }
+                loadVoiceProfiles()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(feedbackMessage = errorMessage(e, pairing = true)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
-    private fun testPushNotification() {
+    private fun loadVoiceProfiles() {
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(feedbackMessage = "Notifica push di test simulata (VoIP)")
+            try {
+                val p = apiFactory(sanitizeUrl(_uiState.value.backendUrl), userPreferences.deviceKey).voiceProfiles()
+                _uiState.update {
+                    it.copy(
+                        voiceProfiles = p.profiles.map { v -> v.name },
+                        defaultVoiceProfile = it.defaultVoiceProfile.ifBlank { p.default }
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(feedbackMessage = errorMessage(e, pairing = false)) }
             }
         }
     }
 
-    private fun saveSettings() {
+    private fun testCall() {
+        val state = _uiState.value
+        if (!state.paired) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true) }
-            val state = _uiState.value
-            val sanitizedUrl = sanitizeUrl(state.haServerUrl)
-
-            userPreferences.updateHaConnection(sanitizedUrl, state.haAccessToken)
-            val currentApiKey = when (state.aiProvider.lowercase()) {
-                "gemini" -> state.geminiApiKey
-                "openai" -> state.openaiApiKey
-                "claude" -> state.claudeApiKey
-                "local" -> state.localModelUrl
-                else -> ""
-            }
-            userPreferences.updateAiProvider(state.aiProvider, currentApiKey)
-            userPreferences.updateAudioSettings(state.useLocalStt, state.useLocalTts, state.vibrationEnabled)
-
-            _uiState.update {
-                it.copy(
-                    haServerUrl = sanitizedUrl,
-                    isSaving = false,
-                    saveSuccess = true,
-                    feedbackMessage = "Impostazioni salvate con successo!"
-                )
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                val profile = state.defaultVoiceProfile.ifBlank { null }
+                apiFactory(sanitizeUrl(state.backendUrl), userPreferences.deviceKey).testCall(null, profile)
+                _uiState.update { it.copy(feedbackMessage = "Chiamata di prova avviata") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(feedbackMessage = errorMessage(e, pairing = false)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }

@@ -2,6 +2,8 @@ package com.dario.hacall.data.preferences
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKeys
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -23,10 +25,41 @@ data class UserSettings(
     val audioSampleRate: Int = 16000,
     val useLocalStt: Boolean = false,
     val useLocalTts: Boolean = false,
-    val vibrationEnabled: Boolean = true
+    val vibrationEnabled: Boolean = true,
+    val backendUrl: String = DEFAULT_BACKEND_URL,
+    val defaultVoiceProfile: String = ""
 )
 
-class UserPreferences(private val context: Context) {
+const val DEFAULT_BACKEND_URL = "https://call.casadario.ovh"
+
+interface DeviceKeyStore {
+    var deviceKey: String?
+}
+
+class EncryptedDeviceKeyStore(context: Context) : DeviceKeyStore {
+    private val prefs by lazy {
+        // security-crypto 1.0.0 (stable) only has the deprecated MasterKeys API
+        @Suppress("DEPRECATION")
+        val alias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+        EncryptedSharedPreferences.create(
+            "device_secure", alias, context,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
+    override var deviceKey: String?
+        get() = prefs.getString("device_key", null)
+        set(value) = prefs.edit().putString("device_key", value).apply()
+}
+
+class UserPreferences(
+    private val context: Context,
+    private val keyStore: DeviceKeyStore = EncryptedDeviceKeyStore(context)
+) {
+    var deviceKey: String?
+        get() = keyStore.deviceKey
+        set(value) { keyStore.deviceKey = value }
+
     companion object {
         val KEY_HA_URL = stringPreferencesKey("ha_server_url")
         val KEY_HA_TOKEN = stringPreferencesKey("ha_access_token")
@@ -39,6 +72,8 @@ class UserPreferences(private val context: Context) {
         val KEY_SAMPLE_RATE = intPreferencesKey("audio_sample_rate")
         val KEY_LOCAL_STT = booleanPreferencesKey("use_local_stt")
         val KEY_LOCAL_TTS = booleanPreferencesKey("use_local_tts")
+        val KEY_BACKEND_URL = stringPreferencesKey("backend_url")
+        val KEY_VOICE_PROFILE = stringPreferencesKey("default_voice_profile")
         val KEY_VIBRATION = booleanPreferencesKey("vibration_enabled")
     }
 
@@ -63,7 +98,9 @@ class UserPreferences(private val context: Context) {
                 audioSampleRate = prefs[KEY_SAMPLE_RATE] ?: 16000,
                 useLocalStt = prefs[KEY_LOCAL_STT] ?: false,
                 useLocalTts = prefs[KEY_LOCAL_TTS] ?: false,
-                vibrationEnabled = prefs[KEY_VIBRATION] ?: true
+                vibrationEnabled = prefs[KEY_VIBRATION] ?: true,
+                backendUrl = prefs[KEY_BACKEND_URL] ?: DEFAULT_BACKEND_URL,
+                defaultVoiceProfile = prefs[KEY_VOICE_PROFILE] ?: ""
             )
         }
 
@@ -98,5 +135,13 @@ class UserPreferences(private val context: Context) {
             prefs[KEY_LOCAL_TTS] = useLocalTts
             prefs[KEY_VIBRATION] = vibration
         }
+    }
+
+    suspend fun updateBackendUrl(url: String) {
+        context.userDataStore.edit { it[KEY_BACKEND_URL] = url }
+    }
+
+    suspend fun updateDefaultVoiceProfile(name: String) {
+        context.userDataStore.edit { it[KEY_VOICE_PROFILE] = name }
     }
 }

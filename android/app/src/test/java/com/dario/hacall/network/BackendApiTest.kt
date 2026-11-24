@@ -1,0 +1,110 @@
+package com.dario.hacall.network
+
+import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertThrows
+import org.junit.Before
+import org.junit.Test
+
+class BackendApiTest {
+    private val server = MockWebServer()
+
+    @Before fun start() = server.start()
+    @After fun stop() = server.shutdown()
+
+    private fun api(key: String? = "k1") =
+        BackendApi(server.url("/").toString().trimEnd('/'), key, OkHttpClient())
+
+    @Test
+    fun pairSendsCodeAndReturnsKey() = runTest {
+        server.enqueue(MockResponse().setBody("""{"device_key":"abc"}"""))
+        val key = api(null).pair("123456", "Xiaomi")
+        assertThat(key).isEqualTo("abc")
+        val req = server.takeRequest()
+        assertThat(req.method).isEqualTo("POST")
+        assertThat(req.path).isEqualTo("/api/pair")
+        assertThat(req.getHeader("Authorization")).isNull()
+        assertThat(req.body.readUtf8()).isEqualTo("""{"code":"123456","device_name":"Xiaomi"}""")
+    }
+
+    @Test
+    fun authHeaderSent() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+        api().putFcmToken("tok")
+        val req = server.takeRequest()
+        assertThat(req.method).isEqualTo("PUT")
+        assertThat(req.path).isEqualTo("/api/device/fcm-token")
+        assertThat(req.getHeader("Authorization")).isEqualTo("Bearer k1")
+        assertThat(req.body.readUtf8()).isEqualTo("""{"token":"tok"}""")
+    }
+
+    @Test
+    fun errorMapsToBackendException() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"invalid_code"}"""))
+        val e = runCatching { api(null).pair("0", "x") }.exceptionOrNull() as BackendException
+        assertThat(e.code).isEqualTo(401)
+        assertThat(e.detail).isEqualTo("invalid_code")
+    }
+
+    @Test
+    fun nonJsonErrorBodyHandled() = runTest {
+        server.enqueue(MockResponse().setResponseCode(502).setBody("<html>bad gateway</html>"))
+        val e = runCatching { api().voiceProfiles() }.exceptionOrNull() as BackendException
+        assertThat(e.code).isEqualTo(502)
+        assertThat(e.detail).isNotEmpty()
+    }
+
+    @Test
+    fun voiceProfilesParsed() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """{"profiles":[{"name":"a","type":"openai","model":"m","voice":"v"}],"default":"a"}"""))
+        val p = api().voiceProfiles()
+        assertThat(p.default).isEqualTo("a")
+        assertThat(p.profiles.single().voice).isEqualTo("v")
+    }
+
+    @Test
+    fun testCallSendsBodyAndReturnsId() = runTest {
+        server.enqueue(MockResponse().setBody("""{"call_id":"c1"}"""))
+        assertThat(api().testCall(null, "a")).isEqualTo("c1")
+        val req = server.takeRequest()
+        assertThat(req.path).isEqualTo("/api/calls/test")
+        assertThat(req.body.readUtf8()).contains(""""voice_profile":"a"""")
+    }
+
+    @Test
+    fun putPersonasUsesSnakeCase() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+        api().putPersonas(listOf(PersonaDto("p", "Nome", "Ai", "informale", null, true)))
+        val body = server.takeRequest().body.readUtf8()
+        assertThat(body).contains(""""ai_name":"Ai"""")
+        assertThat(body).contains(""""is_default":true""")
+    }
+
+    @Test
+    fun callsAndDetailParsed() = runTest {
+        val call = """"call_id":"c1","title":"t","context":"x","persona_id":null,"voice_profile":"a","status":"completed","created_at":1.5,"answered_at":2.0,"ended_at":3.0,"end_reason":"user""""
+        server.enqueue(MockResponse().setBody("[{$call}]"))
+        server.enqueue(MockResponse().setBody(
+            """{$call,"transcript":[{"role":"user","text":"hi","ts":2.5}],"actions":[{"service":"light.turn_on","entity_id":"light.a","status":"ok","message":"","ts":2.6}]}"""))
+        val a = api()
+        assertThat(a.calls(10, 5).single().callId).isEqualTo("c1")
+        assertThat(server.takeRequest().path).isEqualTo("/api/calls?limit=10&offset=5")
+        val d = a.call("c1")
+        assertThat(d.transcript.single().text).isEqualTo("hi")
+        assertThat(d.actions.single().entityId).isEqualTo("light.a")
+    }
+
+    @Test
+    fun declineSendsReason() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+        api().decline("c1", "rejected")
+        val req = server.takeRequest()
+        assertThat(req.path).isEqualTo("/api/calls/c1/decline")
+        assertThat(req.body.readUtf8()).isEqualTo("""{"reason":"rejected"}""")
+    }
+}

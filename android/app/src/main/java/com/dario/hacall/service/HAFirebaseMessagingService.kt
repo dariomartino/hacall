@@ -8,11 +8,14 @@ import android.os.PowerManager
 import android.telecom.TelecomManager
 import androidx.core.app.ActivityCompat
 import com.dario.hacall.HACallApp
+import com.dario.hacall.network.BackendApi
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 data class IncomingCallPayload(
     val callId: String,
@@ -61,10 +64,13 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        val scope = CoroutineScope(Dispatchers.IO)
-        scope.launch {
+        CoroutineScope(Dispatchers.IO).launch {
             try {
-                HACallApp.userPreferences.updateFcmToken(token)
+                val prefs = HACallApp.userPreferences
+                prefs.updateFcmToken(token)
+                val key = prefs.deviceKey ?: return@launch // not paired yet: pairing sends the token
+                val url = prefs.userSettingsFlow.first().backendUrl
+                BackendApi(url, key, OkHttpClient()).putFcmToken(token)
             } catch (e: Exception) {
                 e.printStackTrace()
             }

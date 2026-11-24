@@ -2,6 +2,11 @@ package com.dario.hacall.ui
 
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.data.preferences.UserSettings
+import com.dario.hacall.network.BackendApi
+import com.dario.hacall.network.BackendException
+import com.dario.hacall.network.VoiceProfileDto
+import com.dario.hacall.network.VoiceProfilesDto
+import java.io.IOException
 import com.dario.hacall.ui.settings.SettingsUiEvent
 import com.dario.hacall.ui.settings.SettingsViewModel
 import com.google.common.truth.Truth.assertThat
@@ -21,23 +26,26 @@ import org.junit.Test
 class SettingsViewModelTest {
 
     private val testDispatcher = UnconfinedTestDispatcher()
-    private val mockUserPreferences = mockk<UserPreferences>(relaxed = true)
+    private val prefs = mockk<UserPreferences>(relaxed = true)
+    private val unpairedApi = mockk<BackendApi>(relaxed = true)
+    private val pairedApi = mockk<BackendApi>(relaxed = true)
+    private var storedKey: String? = null
 
-    private val initialSettings = UserSettings(
-        haServerUrl = "http://homeassistant.local:8123",
-        haAccessToken = "initial-token",
-        aiProvider = "gemini",
-        geminiApiKey = "initial-gemini-key",
-        audioSampleRate = 16000,
-        useLocalStt = false,
-        useLocalTts = false,
-        vibrationEnabled = true
+    private fun vm(fcm: String? = "fcm-token") = SettingsViewModel(
+        prefs,
+        apiFactory = { _, key -> if (key == null) unpairedApi else pairedApi },
+        fcmToken = { fcm },
+        deviceName = "Test"
     )
 
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
-        every { mockUserPreferences.userSettingsFlow } returns flowOf(initialSettings)
+        every { prefs.userSettingsFlow } returns flowOf(UserSettings(backendUrl = "https://call.casadario.ovh"))
+        every { prefs.deviceKey } answers { storedKey }
+        every { prefs.deviceKey = any() } answers { storedKey = firstArg() }
+        coEvery { pairedApi.voiceProfiles() } returns
+            VoiceProfilesDto(listOf(VoiceProfileDto("a", "openai", "m", "v")), "a")
     }
 
     @After
@@ -47,7 +55,7 @@ class SettingsViewModelTest {
 
     @Test
     fun testUrlSanitizationLogic() {
-        val viewModel = SettingsViewModel(mockUserPreferences)
+        val viewModel = vm()
 
         assertThat(viewModel.sanitizeUrl("192.168.1.100:8123")).isEqualTo("http://192.168.1.100:8123")
         assertThat(viewModel.sanitizeUrl("192.168.1.100:8123/")).isEqualTo("http://192.168.1.100:8123")
@@ -66,57 +74,71 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun testAiProviderAndKeyChanges() = runTest {
-        val viewModel = SettingsViewModel(mockUserPreferences)
-
-        viewModel.onEvent(SettingsUiEvent.AiProviderChanged("openai"))
-        assertThat(viewModel.uiState.value.aiProvider).isEqualTo("openai")
-
-        viewModel.onEvent(SettingsUiEvent.ApiKeyChanged("openai", "sk-proj-test1234"))
-        assertThat(viewModel.uiState.value.openaiApiKey).isEqualTo("sk-proj-test1234")
-
-        viewModel.onEvent(SettingsUiEvent.AiProviderChanged("claude"))
-        viewModel.onEvent(SettingsUiEvent.ApiKeyChanged("claude", "sk-ant-test5678"))
-        assertThat(viewModel.uiState.value.claudeApiKey).isEqualTo("sk-ant-test5678")
+    fun pairSuccessStoresKeyAndSendsFcmToken() = runTest {
+        coEvery { unpairedApi.pair("123456", "Test") } returns "key1"
+        val v = vm()
+        v.onEvent(SettingsUiEvent.PairingCodeChanged("123456"))
+        v.onEvent(SettingsUiEvent.Pair)
+        assertThat(storedKey).isEqualTo("key1")
+        assertThat(v.uiState.value.paired).isTrue()
+        coVerify { pairedApi.putFcmToken("fcm-token") }
+        assertThat(v.uiState.value.voiceProfiles).containsExactly("a")
     }
 
     @Test
-    fun testAudioPreferencesChanges() = runTest {
-        val viewModel = SettingsViewModel(mockUserPreferences)
+    fun pairErrorsAreItalian() = runTest {
+        val v = vm()
+        coEvery { unpairedApi.pair(any(), any()) } throws BackendException(401, "invalid_code")
+        v.onEvent(SettingsUiEvent.Pair)
+        assertThat(v.uiState.value.feedbackMessage).isEqualTo("Codice errato")
+        assertThat(v.uiState.value.paired).isFalse()
 
-        viewModel.onEvent(SettingsUiEvent.AudioSampleRateChanged(8000))
-        assertThat(viewModel.uiState.value.audioSampleRate).isEqualTo(8000)
+        coEvery { unpairedApi.pair(any(), any()) } throws BackendException(429, "too_many_attempts")
+        v.onEvent(SettingsUiEvent.Pair)
+        assertThat(v.uiState.value.feedbackMessage).isEqualTo("Troppi tentativi, riprova tra 10 minuti")
 
-        viewModel.onEvent(SettingsUiEvent.LocalSttToggled(true))
-        assertThat(viewModel.uiState.value.useLocalStt).isTrue()
-
-        viewModel.onEvent(SettingsUiEvent.LocalTtsToggled(true))
-        assertThat(viewModel.uiState.value.useLocalTts).isTrue()
-
-        viewModel.onEvent(SettingsUiEvent.VibrationToggled(false))
-        assertThat(viewModel.uiState.value.vibrationEnabled).isFalse()
+        coEvery { unpairedApi.pair(any(), any()) } throws IOException("down")
+        v.onEvent(SettingsUiEvent.Pair)
+        assertThat(v.uiState.value.feedbackMessage).isEqualTo("Backend non raggiungibile")
     }
 
     @Test
-    fun testSaveSettingsPersistsSanitizedUrlAndPreferences() = runTest {
-        val viewModel = SettingsViewModel(mockUserPreferences)
+    fun fcmFailureDoesNotBreakPairing() = runTest {
+        coEvery { unpairedApi.pair(any(), any()) } returns "key1"
+        val v = vm(fcm = null)
+        v.onEvent(SettingsUiEvent.Pair)
+        assertThat(v.uiState.value.paired).isTrue()
+        coVerify(exactly = 0) { pairedApi.putFcmToken(any()) }
+    }
 
-        viewModel.onEvent(SettingsUiEvent.HaServerUrlChanged("192.168.1.200:8123"))
-        viewModel.onEvent(SettingsUiEvent.HaAccessTokenChanged("new-secret-token"))
-        viewModel.onEvent(SettingsUiEvent.AiProviderChanged("openai"))
-        viewModel.onEvent(SettingsUiEvent.ApiKeyChanged("openai", "sk-openai-key"))
-        viewModel.onEvent(SettingsUiEvent.LocalSttToggled(true))
-        viewModel.onEvent(SettingsUiEvent.LocalTtsToggled(true))
-        viewModel.onEvent(SettingsUiEvent.VibrationToggled(true))
+    @Test
+    fun testCallOnlyWhenPairedAndUsesProfile() = runTest {
+        val v = vm()
+        v.onEvent(SettingsUiEvent.TestCall)
+        coVerify(exactly = 0) { pairedApi.testCall(any(), any()) }
 
-        viewModel.onEvent(SettingsUiEvent.SaveSettings)
+        storedKey = "key1"
+        val v2 = vm()
+        assertThat(v2.uiState.value.paired).isTrue()
+        v2.onEvent(SettingsUiEvent.VoiceProfileSelected("a"))
+        coVerify { prefs.updateDefaultVoiceProfile("a") }
+        coEvery { pairedApi.testCall(null, "a") } returns "c1"
+        v2.onEvent(SettingsUiEvent.TestCall)
+        coVerify { pairedApi.testCall(null, "a") }
+    }
 
-        coVerify {
-            mockUserPreferences.updateHaConnection("http://192.168.1.200:8123", "new-secret-token")
-            mockUserPreferences.updateAiProvider("openai", "sk-openai-key")
-            mockUserPreferences.updateAudioSettings(useLocalStt = true, useLocalTts = true, vibration = true)
-        }
-        assertThat(viewModel.uiState.value.saveSuccess).isTrue()
-        assertThat(viewModel.uiState.value.feedbackMessage).contains("salvate")
+    @Test
+    fun testCallErrorsAreItalian() = runTest {
+        storedKey = "key1"
+        val v = vm()
+        coEvery { pairedApi.testCall(any(), any()) } throws BackendException(409, "busy")
+        v.onEvent(SettingsUiEvent.TestCall)
+        assertThat(v.uiState.value.feedbackMessage).contains("in corso")
+        coEvery { pairedApi.testCall(any(), any()) } throws BackendException(409, "no_device")
+        v.onEvent(SettingsUiEvent.TestCall)
+        assertThat(v.uiState.value.feedbackMessage).contains("dispositivo")
+        coEvery { pairedApi.testCall(any(), any()) } throws BackendException(503, "push_unavailable")
+        v.onEvent(SettingsUiEvent.TestCall)
+        assertThat(v.uiState.value.feedbackMessage).contains("push")
     }
 }
