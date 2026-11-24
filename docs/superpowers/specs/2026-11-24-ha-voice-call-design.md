@@ -153,7 +153,7 @@ Endpoint: pairing, registrazione token FCM, risposta alle notifiche (`call_me`/`
 - Tenere: `HAFirebaseMessagingService`, `HACallConnectionService`/`HACallConnection` (Telecom self-managed), `CallNotificationManager`, schermate Compose, Room per cache locale.
 - **Nuovo/da collegare**: un `CallAudioEngine` avviato da `HACallConnection.onAnswer()` in un foreground service `phoneCall|microphone`: `AudioRecord` (`VOICE_COMMUNICATION`, 16 kHz, `AcousticEchoCanceler`/`NoiseSuppressor` se disponibili), `AudioTrack` (`USAGE_VOICE_COMMUNICATION`, 24 kHz), `WebSocketCallClient` (OkHttp) con il protocollo §5.2. Mute, vivavoce e fine chiamata passano da Telecom.
 - Notifiche di tipo `notify` con azioni "Chiamami / Ignora / Gestisci tu / Non segnalare più" che chiamano l'API.
-- Chiamata non risposta in 45 s → `hangup` con motivo `no_answer` al backend.
+- Chiamata non risposta in 45 s → l'app chiama `POST /api/calls/{id}/decline` con `{"reason":"no_answer"}` (stesso endpoint con `"rejected"` se Dario rifiuta). Nessun WebSocket viene aperto per una chiamata non risposta: il call token resta riservato alla chiamata accettata.
 - Impostazioni: URL backend, pairing, profilo voce predefinito, ore di silenzio (inviate al backend).
 - Rimuovere la cronologia salvata solo in locale come fonte di verità: la fonte è il backend.
 

@@ -7,13 +7,14 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 1. Copia la cartella `backend/` in `/addons/ha_voice_call` sul tuo Home Assistant (via Samba: share `addons`, oppure via SSH). Il contenuto di `backend/` deve stare direttamente dentro `ha_voice_call` (lì ci sono `config.yaml` e `Dockerfile`). Non copiare `.venv`.
 2. In Home Assistant: Impostazioni → Add-on → Add-on Store → ⋮ (in alto a destra) → **Controlla aggiornamenti**.
 3. In fondo alla pagina compare "Add-on locali" → **HA Voice Call** → Installa. Il primo build scarica le dipendenze e richiede qualche minuto.
+   **Prima installazione: leggi il log del build** (Impostazioni → Sistema → Log → Supervisor, oppure il messaggio di errore dell'installazione). Se il build fallisce, il motivo è lì e non nel log dell'add-on.
 4. Compila le opzioni (sotto), poi Avvia. `openai_api_key` va inserita prima dell'avvio: se è vuota Home Assistant rifiuta di avviare l'add-on.
 
 ## Opzioni
 
 | Opzione | Significato |
 |---|---|
-| `public_url` | URL pubblico del backend, es. `https://call.casadario.ovh` (l'app lo usa per il WebSocket audio) |
+| `public_url` | Facoltativa e non usata: l'app usa l'URL del backend impostato nell'app stessa. Puoi lasciarla vuota |
 | `openai_api_key` | Chiave API OpenAI (segreto) |
 | `voice_profiles` | Lista di profili voce |
 | `default_voice_profile` | Nome del profilo usato di default (deve esistere in `voice_profiles`) |
@@ -26,7 +27,6 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 Esempio:
 
 ```yaml
-public_url: "https://call.casadario.ovh"
 openai_api_key: "<la tua chiave OpenAI>"
 voice_profiles:
   - name: "marin"
@@ -62,7 +62,42 @@ Se l'hostname interno non risolve (cloudflared non gira come add-on o su un'altr
 
 - `call.casadario.ovh` → `http://<IP HA>:8000`
 
-Poi imposta `public_url` a `https://call.casadario.ovh`.
+Nell'app imposta poi `https://call.casadario.ovh` come URL del backend.
+
+## App Android
+
+### Firebase per l'app
+
+1. Nella Console Firebase, nello stesso progetto del service account, aggiungi un'app **Android** con nome pacchetto `com.dario.hacall`.
+2. Scarica `google-services.json` e mettilo in `android/app/google-services.json`. Senza questo file l'app si compila lo stesso ma senza notifiche push (il build stampa un warning).
+   **Nota:** ora il file è nella radice del repository (`google-services.json`): spostalo in `android/app/`. Il file è già escluso da git.
+
+### Build e installazione
+
+Serve il JDK 17 (`JAVA_HOME` deve puntarci) e l'Android SDK.
+
+```
+cd android
+gradlew.bat assembleDebug
+```
+
+L'APK è in `android/app/build/outputs/apk/debug/app-debug.apk`. Installalo con `adb install -r android/app/build/outputs/apk/debug/app-debug.apk` (debug USB attivo), oppure copialo sul telefono e aprilo (consenti l'installazione da origini sconosciute).
+
+### Impostazioni Xiaomi / HyperOS
+
+Senza queste impostazioni il telefono non squilla quando l'app è chiusa o lo schermo è bloccato. In Impostazioni → App → Gestisci app → HA Voice Call:
+
+- **Avvio automatico**: attivo.
+- **Risparmio batteria**: Nessuna restrizione.
+- **Altre autorizzazioni** → **Mostra sulla schermata di blocco**: consentito.
+- **Notifiche**: consentite, comprese le **notifiche a schermo intero** (l'app mostra una scheda in Home se mancano).
+- **Microfono**: consentito (se lo neghi, la Home mostra "Microfono non consentito" con il pulsante per le impostazioni).
+
+### Associazione
+
+1. Avvia l'add-on e leggi il codice di associazione nel log (sotto).
+2. Nell'app: Impostazioni → **URL del backend** (es. `https://call.casadario.ovh`) e **Codice di associazione** → **Associa**.
+3. Compare "Dispositivo associato". Torna alla Home: lo stato mostra "Home Assistant connesso".
 
 ## Associazione dell'app
 
@@ -79,6 +114,31 @@ Leggila da Add-on → HA Voice Call → Log. Se non l'hai impostato tu in `pairi
 1. Controlla `https://call.casadario.ovh/health`: deve rispondere `{"ok":true,"ha_connected":true}`. Se `ha_connected` è `false`, il backend non raggiunge Home Assistant: guarda il log.
 2. Associa l'app, poi dall'app avvia la **chiamata di prova** (internamente `POST /api/calls/test`). Il telefono squilla; rispondi e parla.
 3. Esito e trascrizione restano nello storico chiamate dell'app (`GET /api/calls`).
+
+## Prova delle azioni (conferma vocale)
+
+Opzioni di esempio:
+
+```yaml
+allowed_services:
+  - cover.open_cover
+  - cover.close_cover
+  - light.turn_on
+  - light.turn_off
+readable_domains:
+  - cover
+  - light
+  - climate
+```
+
+`cover` è tra i `critical_domains` di default, quindi aprire una tapparella richiede conferma; le luci no. Le entità di questi domini compaiono nel prompt dell'AI (massimo 60), così l'AI usa gli `entity_id` veri.
+
+1. Avvia la chiamata di prova e chiedi di aprire una tapparella (cover).
+2. L'AI chiede conferma ("Confermi?"). Rispondi **"no"**: non succede nulla.
+3. Chiedi di nuovo di aprirla. Alla domanda di conferma rispondi **"sì"**: la tapparella si apre.
+4. Chiedi di accendere una luce: l'azione non è critica e viene eseguita subito, senza conferma.
+
+L'AI non deve mai suggerirti la parola da dire (per esempio "dimmi sì"): in vivavoce la sua stessa voce potrebbe tornare nel microfono e confermare da sola. Se lo fa, segnalalo. Sono conferme valide solo risposte brevi e nette ("sì", "sì, procedi", "confermo", "va bene, fallo", "ok"); domande, esitazioni ("sì, però dopo") o frasi più lunghe non confermano.
 
 ## Sviluppo
 

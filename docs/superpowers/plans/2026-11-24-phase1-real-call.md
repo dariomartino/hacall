@@ -22,7 +22,7 @@
 - Domìni critici di default (conferma vocale obbligatoria): `lock`, `alarm_control_panel`, `valve`, `cover`.
 - Conferma critica: attesa massima **3.0 s** della trascrizione del turno utente successivo; in dubbio si rifiuta.
 - Token di chiamata: `secrets.token_urlsafe(32)`, monouso per la connessione, scade **120 s** dopo l'emissione se non usato.
-- Squillo senza risposta: l'app chiude dopo **45 s** con `hangup` reason `no_answer`; il backend marca la chiamata `no_answer` anche da solo dopo **60 s** senza connessione WS.
+- Squillo senza risposta: l'app chiude dopo **45 s** con `POST /api/calls/{id}/decline` body `{"reason":"no_answer"}` (rifiuto: `"rejected"`), senza aprire il WebSocket; il backend marca la chiamata `no_answer` anche da solo dopo **60 s** senza connessione WS.
 - Audio wire: PCM16 little-endian mono; uplink **16000 Hz**, downlink **24000 Hz**.
 - **Protocollo WS** `wss://<public_url>/ws/call/{call_id}?token=<call_token>`:
   - binario = audio.
@@ -307,7 +307,7 @@ android/app/src/main/java/com/dario/hacall/
   - `AudioRecorder`: `MediaRecorder.AudioSource.VOICE_COMMUNICATION`, 16 kHz mono 16 bit, frame 20 ms (640 byte), `AcousticEchoCanceler`/`NoiseSuppressor` se `isAvailable()`.
   - `AudioTrackPlayer`: `USAGE_VOICE_COMMUNICATION`, 24 kHz, `MODE_STREAM`; `clear()` = `pause(); flush(); play()`.
   - `Clear` ⇒ `player.clear()`; `Hangup` o socket failure ⇒ `ended` + stop audio.
-- `HACallConnection.onAnswer()` avvia un foreground service (`foregroundServiceType="phoneCall|microphone"`) che possiede l'engine; `onDisconnect` ⇒ `engine.hangup("user")`; engine `ended` ⇒ `setDisconnected(...)` + `destroy()`. Mute da Telecom (`onCallAudioStateChanged`) ⇒ `setMuted`. Timer 45 s in squillo ⇒ `hangup("no_answer")` via WS breve (connetti, invia, chiudi) + `setDisconnected(MISSED)`.
+- `HACallConnection.onAnswer()` avvia un foreground service (`foregroundServiceType="phoneCall|microphone"`) che possiede l'engine; `onDisconnect` ⇒ `engine.hangup("user")`; engine `ended` ⇒ `setDisconnected(...)` + `destroy()`. Mute da Telecom (`onCallAudioStateChanged`) ⇒ `setMuted`. Timer 45 s in squillo ⇒ `POST /api/calls/{id}/decline` `{"reason":"no_answer"}` (REST, niente WS) + `setDisconnected(MISSED)`.
 
 - [ ] **Step 1:** Tests: `parsesAllServerMessages`, `unknownTypeIgnored`, `audioFramesSentAs640Bytes`, `clearFlushesPlayer`, `mutedStopsUplink`, `socketFailureEndsCall`, `hangupFromServerEndsCall`.
 - [ ] **Step 2–4:** FAIL → implementa → PASS; `assembleDebug` ok.
