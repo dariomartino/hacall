@@ -28,7 +28,7 @@ from pipecat.utils.time import time_now_iso8601
 
 from pipecat.tests.utils import run_test
 
-from hacall.bot import Deps, _AppInput, build_system_prompt, run_call
+from hacall.bot import Deps, _AppInput, _TurnLedger, build_system_prompt, run_call
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import CallRecord, Persona
 from hacall.tools import AllowedAction, CallScope
@@ -160,11 +160,12 @@ def make_call():
 SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.unlock", "lock.porta")])
 
 
-def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0):
+def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0):
     """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps)."""
     llm = FakeRealtimeLLM(script)
     deps = Deps(settings=make_settings(), store=FakeStore(), ha=FakeHA(), pusher=None,
-                llm_factory=factory or (lambda profile, settings, prompt: llm), idle_timeout_secs=idle)
+                llm_factory=factory or (lambda profile, settings, prompt: llm), idle_timeout_secs=idle,
+                ready_timeout_secs=ready)
     reasons = []
     done = threading.Event()
     app = FastAPI()
@@ -407,3 +408,18 @@ def test_audio_reaches_llm_once_ai_has_spoken():
     msgs, reason, llm, _ = run(script, client_steps=steps)
     assert llm.audio_frames > 0
     assert reason == "completed"
+
+
+def test_ready_timeout_hangs_up():
+    # The AI never starts its first turn: hang up early instead of minutes of silence.
+    msgs, reason, _, _ = run(ready=0.3)
+    assert msgs[-1] == {"type": "hangup", "reason": "ai_unavailable"}
+    assert reason == "failed"
+
+
+def test_poison_logged_once(caplog):
+    gate = SimpleNamespace(on_user_started_speaking=lambda: None, on_user_turn=lambda text: None)
+    ledger = _TurnLedger(gate)
+    for i in range(3):
+        ledger.item_added(f"i{i}")  # no started turn: each one is surplus
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1

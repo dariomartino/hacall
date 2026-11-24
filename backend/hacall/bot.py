@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 APP_HANGUP_REASONS = frozenset({"user", "no_answer", "error"})
 END_CALL_WAIT = 10.0  # max wait for the goodbye to finish before hanging up
 TRANSCRIPT_TIMEOUT = 10.0  # a committed turn with no transcript by then counts as empty
+READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fails
 
 
 @dataclass
@@ -51,6 +52,7 @@ class Deps:
     pusher: Pusher | None
     llm_factory: Callable[[VoiceProfile, Settings, str], LLMService] = voice.build_llm
     idle_timeout_secs: float = 300.0  # no audio/speech activity this long ends the call
+    ready_timeout_secs: float = READY_TIMEOUT
 
 
 def build_system_prompt(persona: Persona | None, title: str, context: str,
@@ -111,7 +113,8 @@ class _TurnLedger:
     def item_added(self, item_id: str) -> None:
         turn = next((t for t in self._turns if t.item_id is None), None)
         if turn is None:
-            log.error("user audio item %s has no turn: confirmations disabled for this call", item_id)
+            if not self._poisoned:
+                log.error("user audio item %s has no turn: confirmations disabled for this call", item_id)
             self._poisoned = True
             self._flush()
             return
@@ -202,8 +205,9 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
     try:
         await runner.run()
     finally:
-        if state.ending and not state.ending.done():
-            state.ending.cancel()
+        for t in (state.ending, state.watchdog):
+            if t and not t.done():
+                t.cancel()
     return state.end_reason or "dropped"
 
 
@@ -211,6 +215,7 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
 class _CallState:
     end_reason: str | None = None
     ending: asyncio.Task | None = None
+    watchdog: asyncio.Task | None = None
 
 
 def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
@@ -222,6 +227,7 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
     ledger = _TurnLedger(gate)
     assistant_idle = asyncio.Event()
     assistant_idle.set()
+    first_turn = asyncio.Event()
 
     async def send(msg: dict):
         await worker.queue_frame(message_frame(msg))
@@ -236,6 +242,14 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
             await worker.queue_frame(EndFrame())
         else:
             await worker.cancel()
+
+    async def ready_watchdog():
+        try:
+            async with asyncio.timeout(deps.ready_timeout_secs):
+                await first_turn.wait()
+        except TimeoutError:
+            log.error("voice LLM did not start call %s in time", call.call_id)
+            await finish("failed", "ai_unavailable")
 
     async def on_app_hangup(reason):
         await finish(reason if reason in APP_HANGUP_REASONS else "user")
@@ -286,6 +300,7 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
                            "in_sample_rate": 16000, "out_sample_rate": 24000}),
             LLMRunFrame(),  # the AI speaks first
         ])
+        state.watchdog = asyncio.create_task(ready_watchdog())
 
     @transport.event_handler("on_client_disconnected")
     async def _disconnected(_transport, _ws):
@@ -319,6 +334,7 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
         # The first response is only created after session.updated (llm.py _create_response),
         # which Pipecat 1.17 exposes no hook for: from here turn_detection=False is in force.
         app_input.ready = True
+        first_turn.set()
 
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
     async def _assistant_stopped(_aggregator, message):
