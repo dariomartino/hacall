@@ -1,0 +1,230 @@
+import asyncio
+
+import pytest
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.services.llm_service import FunctionCallParams
+
+from hacall.ha import HAError
+from hacall.settings import Settings, VoiceProfile
+from hacall.tools import (
+    AllowedAction, CallScope, ConfirmationGate, ToolPolicy, register_ha_tools,
+)
+
+
+class FakeHA:
+    def __init__(self, states=None, fail=None):
+        self.states = states or {}
+        self.calls = []
+        self.fail = fail
+
+    def get_state(self, entity_id):
+        return self.states.get(entity_id)
+
+    async def call_service(self, domain, service, data):
+        if self.fail:
+            raise HAError(self.fail)
+        self.calls.append((domain, service, data))
+
+
+class FakeLLM:
+    def __init__(self):
+        self.handlers = {}
+
+    def register_function(self, name, handler, **kw):
+        self.handlers[name] = handler
+
+    async def call(self, name, **args):
+        results = []
+
+        async def cb(result, *, properties=None):
+            results.append(result)
+
+        params = FunctionCallParams(function_name=name, tool_call_id="t1", arguments=args,
+                                    llm=None, pipeline_worker=None, context=None, result_callback=cb)
+        await self.handlers[name](params)
+        assert len(results) == 1
+        return results[0]
+
+
+def make_settings(**kw):
+    return Settings(public_url="https://x", pairing_code="1", openai_api_key="k",
+                    voice_profiles=[VoiceProfile(name="a", type="openai_realtime")],
+                    default_voice_profile="a", ha_url="ws://h", ha_token="t", **kw)
+
+
+@pytest.fixture
+def env():
+    def build(settings=None, scope=None, ha=None, timeout=1.0):
+        settings = settings or make_settings()
+        scope = scope or CallScope(entities=[], allowed_actions=[])
+        ha = ha or FakeHA()
+        gate = ConfirmationGate(timeout=timeout)
+        llm = FakeLLM()
+        events, ended = [], []
+
+        async def on_action(ev):
+            events.append(ev)
+
+        async def on_end():
+            ended.append(True)
+
+        schema = register_ha_tools(llm, ha, ToolPolicy(settings, scope), gate, on_action, on_end)
+        return llm, ha, gate, events, ended, schema
+    return build
+
+
+LOCK_SCOPE = CallScope(entities=["lock.front"],
+                       allowed_actions=[AllowedAction("lock.unlock", "lock.front", {"code": "1"})])
+
+
+async def test_schema_and_end_call(env):
+    llm, _, _, _, ended, schema = env()
+    assert isinstance(schema, ToolsSchema)
+    assert {f.name for f in schema.standard_tools} == {"get_state", "call_service", "end_call"}
+    assert await llm.call("end_call") == {"status": "ending"}
+    assert ended == [True]
+
+
+async def test_forbidden_domain_rejected(env):
+    llm, ha, _, events, _, _ = env(settings=make_settings(allowed_services=["shell_command.x"]))
+    r = await llm.call("call_service", domain="shell_command", service="x", entity_id="shell_command.x")
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+    assert events[-1].status == "rejected"
+
+
+async def test_not_in_scope_rejected(env):
+    llm, ha, _, events, _, _ = env()
+    r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.k")
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+    assert events[-1].status == "rejected"
+
+
+async def test_allowed_action_executes(env):
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("light.turn_on", "light.k", {"brightness": 10})])
+    llm, ha, _, events, _, _ = env(scope=scope)
+    r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.k",
+                       data={"brightness": 255})
+    assert r == {"status": "executed"}
+    assert ha.calls == [("light", "turn_on", {"brightness": 10, "entity_id": "light.k"})]
+    assert events[-1].status == "executed"
+    assert events[-1].service == "light.turn_on" and events[-1].entity_id == "light.k"
+
+
+async def test_global_allowed_service_executes(env):
+    llm, ha, _, _, _, _ = env(settings=make_settings(allowed_services=["light.turn_on"]))
+    r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.k",
+                       data={"brightness": 255, "entity_id": "light.other"})
+    assert r == {"status": "executed"}
+    assert ha.calls == [("light", "turn_on", {"brightness": 255, "entity_id": "light.k"})]
+
+
+async def test_global_allowed_service_needs_matching_entity_domain(env):
+    llm, ha, _, _, _, _ = env(settings=make_settings(allowed_services=["light.turn_on"]))
+    r = await llm.call("call_service", domain="light", service="turn_on", entity_id="lock.front")
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+
+
+async def test_critical_requires_confirmation_then_executes_on_yes(env):
+    llm, ha, gate, events, _, _ = env(scope=LOCK_SCOPE)
+    args = dict(domain="lock", service="unlock", entity_id="lock.front")
+    r = await llm.call("call_service", **args)
+    assert r == {"status": "needs_confirmation", "say": "Chiedi conferma esplicita a Dario"}
+    assert events[-1].status == "needs_confirmation"
+    assert ha.calls == []
+    gate.on_user_turn("sì")
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r == {"status": "executed"}
+    assert ha.calls == [("lock", "unlock", {"code": "1", "entity_id": "lock.front"})]
+    # Decision clears the pending request: a second confirm is refused.
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r == {"status": "rejected", "reason": "no_pending_confirmation"}
+    assert len(ha.calls) == 1
+
+
+async def test_confirm_without_request_rejected(env):
+    llm, ha, gate, _, _, _ = env(scope=LOCK_SCOPE)
+    gate.on_user_turn("sì")
+    r = await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.front", confirm=True)
+    assert r == {"status": "rejected", "reason": "no_pending_confirmation"}
+    assert ha.calls == []
+
+
+async def test_confirm_wrong_key_rejected(env):
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("lock.unlock", "lock.front", {}),
+                                                    AllowedAction("lock.unlock", "lock.back", {})])
+    llm, ha, gate, _, _, _ = env(scope=scope)
+    await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.front")
+    gate.on_user_turn("sì")
+    r = await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.back", confirm=True)
+    assert r == {"status": "rejected", "reason": "no_pending_confirmation"}
+    assert ha.calls == []
+
+
+async def test_confirm_waits_for_late_transcript(env):
+    llm, ha, gate, _, _, _ = env(scope=LOCK_SCOPE, timeout=2.0)
+    args = dict(domain="lock", service="unlock", entity_id="lock.front")
+    await llm.call("call_service", **args)
+    task = asyncio.create_task(llm.call("call_service", **args, confirm=True))
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    gate.on_user_turn("sì")
+    assert await task == {"status": "executed"}
+    assert len(ha.calls) == 1
+
+
+async def test_confirm_times_out_rejects(env):
+    llm, ha, _, events, _, _ = env(scope=LOCK_SCOPE, timeout=0.05)
+    args = dict(domain="lock", service="unlock", entity_id="lock.front")
+    await llm.call("call_service", **args)
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+    assert events[-1].status == "rejected"
+
+
+async def test_confirm_ignores_turn_before_request(env):
+    llm, ha, gate, _, _, _ = env(scope=LOCK_SCOPE, timeout=0.05)
+    args = dict(domain="lock", service="unlock", entity_id="lock.front")
+    gate.on_user_turn("sì")
+    await llm.call("call_service", **args)
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+
+
+async def test_confirm_negative_rejects(env):
+    llm, ha, gate, _, _, _ = env(scope=LOCK_SCOPE)
+    args = dict(domain="lock", service="unlock", entity_id="lock.front")
+    await llm.call("call_service", **args)
+    gate.on_user_turn("no, lascia stare")
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+
+
+async def test_gate_without_request_is_false():
+    gate = ConfirmationGate(timeout=0.05)
+    gate.on_user_turn("sì")
+    assert await gate.confirmed("lock.unlock:lock.front") is False
+
+
+async def test_get_state_out_of_perimeter(env):
+    ha = FakeHA({"lock.front": {"state": "locked", "attributes": {"a": 1}},
+                 "sensor.t": {"state": "20", "attributes": {}},
+                 "camera.x": {"state": "idle", "attributes": {}}})
+    llm, _, _, _, _, _ = env(settings=make_settings(readable_domains=["sensor"]), scope=LOCK_SCOPE, ha=ha)
+    assert await llm.call("get_state", entity_id="camera.x") == {"error": "not_allowed"}
+    assert await llm.call("get_state", entity_id="lock.front") == {"state": "locked", "attributes": {"a": 1}}
+    assert await llm.call("get_state", entity_id="sensor.t") == {"state": "20", "attributes": {}}
+    assert await llm.call("get_state", entity_id="sensor.missing") == {"error": "not_found"}
+
+
+async def test_ha_error_reported_failed(env):
+    llm, _, _, events, _, _ = env(settings=make_settings(allowed_services=["light.turn_on"]),
+                                  ha=FakeHA(fail="timeout"))
+    r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.k")
+    assert r == {"status": "failed", "error": "timeout"}
+    assert events[-1].status == "failed"
