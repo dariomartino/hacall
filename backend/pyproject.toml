@@ -24,5 +24,6 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
+# pipecat internals (silero, smart_turn) call importlib.resources.path; not ours to fix
 # token is the FCM registration token; fid is a different identifier, revisit only if the app switches to FIDs
-filterwarnings = ["ignore:Message.token is deprecated:DeprecationWarning"]
+filterwarnings = ["ignore:Message.token is deprecated:DeprecationWarning", "ignore:path is deprecated:DeprecationWarning"]

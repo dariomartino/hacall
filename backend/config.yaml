@@ -1,46 +1,53 @@
 name: "HA Voice Call"
-slug: "ha_voice_call"
-description: "Voice-driven AI home automation call assistant"
-version: "0.1.0"
-url: "https://github.com/dario/ha_voice_call"
-startup: "application"
-boot: "auto"
+slug: ha_voice_call
+description: "Chiamate vocali con l'AI per controllare la casa"
+version: "0.2.0"
+startup: application
+boot: auto
 init: false
 arch:
-  - aarch64
   - amd64
-  - armhf
-  - armv7
-  - i386
+  - aarch64
 ports:
   8000/tcp: 8000
 ports_description:
-  8000/tcp: "FastAPI REST and WebSocket Audio Server"
-webui: "http://[HOST]:[PORT:8000]"
-hassio_api: true
+  8000/tcp: "API REST e WebSocket audio"
+hassio_api: false
 homeassistant_api: true
-hassio_role: "default"
+map:
+  - addon_config:rw
 options:
-  ha_url: "http://supervisor/core"
-  ha_token: ""
-  fcm_server_key: ""
-  fcm_credentials_json: ""
-  default_ai_provider: "gemini"
-  gemini_api_key: ""
+  public_url: ""
+  pairing_code: ""
   openai_api_key: ""
-  anthropic_api_key: ""
-  local_model_url: "http://localhost:11434"
-  audio_sample_rate: 16000
-  log_level: "info"
+  voice_profiles:
+    - name: "default"
+      type: "openai_realtime"
+      model: "gpt-realtime"
+      voice: "marin"
+  default_voice_profile: "default"
+  critical_domains:
+    - lock
+    - alarm_control_panel
+    - valve
+    - cover
+  readable_domains: []
+  allowed_services: []
+  firebase_credentials_path: "/config/firebase.json"
 schema:
-  ha_url: "str"
-  ha_token: "password?"
-  fcm_server_key: "password?"
-  fcm_credentials_json: "str?"
-  default_ai_provider: "list(gemini|openai|claude|local|mock)"
-  gemini_api_key: "password?"
-  openai_api_key: "password?"
-  anthropic_api_key: "password?"
-  local_model_url: "str?"
-  audio_sample_rate: "int"
-  log_level: "list(debug|info|warning|error)?"
+  public_url: str
+  pairing_code: password?
+  openai_api_key: password
+  voice_profiles:
+    - name: str
+      type: list(openai_realtime)
+      model: str
+      voice: str
+  default_voice_profile: str
+  critical_domains:
+    - str
+  readable_domains:
+    - str
+  allowed_services:
+    - str
+  firebase_credentials_path: str?

@@ -245,7 +245,7 @@ def test_split_transcript_segments_merge_into_one_turn():
 def test_end_call_waits_for_assistant_turn():
     async def script(llm):
         await llm.push_frame(LLMFullResponseStartFrame())
-        await llm.push_frame(TTSTextFrame("Ciao Dario, a presto", aggregated_by="sentence"))
+        await llm.push_frame(TTSTextFrame("Ciao Dario, a presto", text_type="sentence"))
         ending = asyncio.create_task(llm.call("end_call"))
         await asyncio.sleep(0.2)  # end_call is now waiting on the open assistant turn
         await llm.push_frame(LLMFullResponseEndFrame())

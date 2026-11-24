@@ -1,32 +1,14 @@
-ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-python:3.12
+ARG BUILD_FROM=python:3.12-slim-bookworm
+FROM ghcr.io/astral-sh/uv:0.13.4 AS uv
+
 FROM ${BUILD_FROM}
-
-# Set shell
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
-# Install system dependencies
-RUN apk add --no-cache \
-    gcc \
-    musl-dev \
-    libffi-dev \
-    openssl-dev \
-    ffmpeg \
-    portaudio-dev \
-    bash
-
+COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
-
-# Copy and install python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy source code and scripts
+ENV UV_PROJECT_ENVIRONMENT=/app/.venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never PYTHONUNBUFFERED=1
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
+COPY hacall ./hacall
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
-
-COPY pyproject.toml .
-COPY src/ ./src/
-
 EXPOSE 8000
-
-CMD [ "/run.sh" ]
+CMD ["/run.sh"]

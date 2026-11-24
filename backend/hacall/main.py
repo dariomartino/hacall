@@ -8,11 +8,13 @@ from hacall.push import FirebasePusher
 from hacall.settings import load_settings
 from hacall.store import Store
 
+logging.basicConfig(level=logging.INFO)  # uvicorn only configures its own loggers
 log = logging.getLogger(__name__)
 
 
 async def build_deps() -> Deps:
     settings = load_settings()
+    log.info("Codice di associazione app: %s", settings.pairing_code)
     store = await Store.open(settings.data_dir / "hacall.db")
     try:
         pusher = FirebasePusher(settings.firebase_credentials_path)

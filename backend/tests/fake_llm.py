@@ -96,5 +96,5 @@ class FakeRealtimeLLM(FrameProcessor):
 
     async def say(self, text):
         await self.push_frame(LLMFullResponseStartFrame())
-        await self.push_frame(TTSTextFrame(text, aggregated_by="sentence"))
+        await self.push_frame(TTSTextFrame(text, text_type="sentence"))
         await self.push_frame(LLMFullResponseEndFrame())
