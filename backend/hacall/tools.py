@@ -65,6 +65,12 @@ class ConfirmationGate:
     the function call still counts as speech begun before request(). Only the first turn
     whose speech started after request() decides; if it is not AFFIRMATIVE the request
     is dropped and later confirms find nothing pending.
+
+    B8 must send exactly one on_user_turn per on_user_started_speaking, call it even for
+    an empty transcript so the FIFO stays aligned, and merge a turn's segments into one
+    final transcript. Once any speech start has been seen, an unpaired transcript is
+    ineligible (fail closed); the "starts now" fallback is only for providers that never
+    emit start events.
     """
 
     def __init__(self, timeout: float = 3.0):
@@ -72,15 +78,19 @@ class ConfirmationGate:
         self._start_seq = 0
         self._starts: deque[int] = deque()
         self._pending: _Pending | None = None
+        self._seen_start = False
 
     def on_user_started_speaking(self) -> None:
         self._start_seq += 1
         self._starts.append(self._start_seq)
+        self._seen_start = True
 
     def on_user_turn(self, text: str) -> None:
         if self._starts:
             start = self._starts.popleft()
-        else:  # no start event seen: the turn starts now
+        elif self._seen_start:
+            start = 0  # surplus transcript (e.g. a split command segment): never eligible
+        else:  # provider without start events: the turn starts now
             self._start_seq += 1
             start = self._start_seq
         p = self._pending
@@ -115,11 +125,18 @@ class ConfirmationGate:
 
 class ToolPolicy:
     def __init__(self, settings: Settings, scope: CallScope):
-        self._settings, self._scope = settings, scope
+        norm = lambda xs: {x.strip().lower() for x in xs}  # noqa: E731
+        self._critical = norm(settings.critical_domains)
+        self._allowed = norm(settings.allowed_services)
+        self._readable = norm(settings.readable_domains)
+        self._entities = norm(scope.entities)
+        for a in scope.allowed_actions:
+            if (TARGET_KEYS - {"entity_id"}) & a.data.keys():
+                raise ValueError(f"allowed action {a.service} {a.entity_id} has target keys in data")
+        self._scope = scope
 
     def can_read(self, entity_id: str) -> bool:
-        return (entity_id in self._scope.entities
-                or entity_id.split(".", 1)[0] in self._settings.readable_domains)
+        return entity_id in self._entities or entity_id.split(".", 1)[0] in self._readable
 
     def _scope_action(self, domain: str, service: str, entity_id: str) -> AllowedAction | None:
         return next((a for a in self._scope.allowed_actions
@@ -129,11 +146,11 @@ class ToolPolicy:
                    data: dict) -> Literal["ok", "critical", "forbidden"]:
         if domain in FORBIDDEN_DOMAINS or entity_id.split(".", 1)[0] in FORBIDDEN_DOMAINS:
             return "forbidden"
-        globally = (f"{domain}.{service}" in self._settings.allowed_services
+        globally = (f"{domain}.{service}" in self._allowed
                     and entity_id.split(".", 1)[0] == domain)
         if not (self._scope_action(domain, service, entity_id) or globally):
             return "forbidden"
-        return "critical" if domain in self._settings.critical_domains else "ok"
+        return "critical" if domain in self._critical else "ok"
 
     def service_data(self, domain: str, service: str, entity_id: str, data: dict) -> dict:
         """Scope actions run their own data; global services pass the model's. entity_id is always forced."""
@@ -148,6 +165,8 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
                       on_end: Callable[[], Awaitable[None]]) -> ToolsSchema:
     async def get_state(params: FunctionCallParams):
         entity_id = params.arguments.get("entity_id")
+        if isinstance(entity_id, str):
+            entity_id = entity_id.strip().lower()
         if not isinstance(entity_id, str) or not policy.can_read(entity_id):
             await params.result_callback({"error": "not_allowed"})
             return

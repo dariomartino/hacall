@@ -278,3 +278,30 @@ async def test_mixed_case_domain_still_critical(env):
     r = await llm.call("call_service", domain=" LOCK ", service="Unlock", entity_id="lock.FRONT")
     assert r["status"] == "needs_confirmation"
     assert ha.calls == []
+
+
+async def test_unpaired_surplus_transcript_does_not_confirm(env):
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("cover.open_cover", "cover.garage", {})])
+    llm, ha, gate, _, _, _ = env(scope=scope, timeout=0.05)
+    args = dict(domain="cover", service="open_cover", entity_id="cover.garage")
+    gate.on_user_started_speaking()
+    gate.on_user_turn("apri")
+    await llm.call("call_service", **args)
+    gate.on_user_turn("il garage, apri")  # split segment of the same command, no start of its own
+    r = await llm.call("call_service", **args, confirm=True)
+    assert r["status"] == "rejected"
+    assert ha.calls == []
+
+
+async def test_mixed_case_settings_critical_domain_enforced(env):
+    llm, ha, _, _, _, _ = env(settings=make_settings(critical_domains=[" Lock "],
+                                                     allowed_services=["LOCK.Unlock"]))
+    r = await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.front")
+    assert r["status"] == "needs_confirmation"
+    assert ha.calls == []
+
+
+async def test_scope_action_with_area_id_rejected():
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("light.turn_on", "light.k", {"area_id": "casa"})])
+    with pytest.raises(ValueError):
+        ToolPolicy(make_settings(), scope)
