@@ -1,0 +1,1 @@
+"""HA Voice Call backend."""
