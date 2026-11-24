@@ -15,6 +15,7 @@ class FakeHA:
         self.service_calls: list[dict] = []
         self.events: list[dict] = []
         self._fail: str | None = None
+        self.hang_next: str | None = None
         self._conns: list[web.WebSocketResponse] = []
         self._subs: list[tuple[web.WebSocketResponse, int]] = []
         app = web.Application()
@@ -38,6 +39,10 @@ class FakeHA:
         self._conns.clear()
         self._subs.clear()
 
+    async def send_raw(self, text: str):
+        for ws in list(self._conns):
+            await ws.send_str(text)
+
     def fail_next_service(self, message: str):
         self._fail = message
 
@@ -53,7 +58,8 @@ class FakeHA:
     async def set_state(self, entity_id, state, attributes=None):
         old = self.states.get(entity_id)
         new = self.states[entity_id] = self._make_state(entity_id, state, attributes)
-        for ws, mid in list(self._subs):
+        self._subs = [(w, i) for w, i in self._subs if not w.closed]
+        for ws, mid in self._subs:
             await ws.send_json({"id": mid, "type": "event", "event": {
                 "event_type": "state_changed",
                 "data": {"entity_id": entity_id, "old_state": old, "new_state": new}}})
@@ -79,6 +85,9 @@ class FakeHA:
 
     async def _handle(self, ws, m):
         mid, t = m["id"], m["type"]
+        if self.hang_next == t:
+            self.hang_next = None
+            return
         ok = {"id": mid, "type": "result", "success": True, "result": None}
         if t == "get_states":
             ok["result"] = list(self.states.values())

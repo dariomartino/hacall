@@ -63,3 +63,31 @@ async def test_bad_token_raises_on_start(fake_ha):
     with pytest.raises(HAAuthError):
         await c.start()
     assert not c.connected
+
+
+async def test_pending_call_fails_on_drop(client, fake_ha):
+    fake_ha.hang_next = "call_service"
+    t = asyncio.create_task(client.call_service("light", "turn_on", {}))
+    await wait_for(lambda: client._pending)
+    await fake_ha.drop_connections()
+    with pytest.raises(HAError):
+        await asyncio.wait_for(t, 2)
+
+
+async def test_malformed_message_triggers_reconnect(client, fake_ha):
+    await fake_ha.send_raw("{not json")
+    await wait_for(lambda: not client.connected)
+    await wait_for(lambda: client.connected and fake_ha._subs and not fake_ha._subs[-1][0].closed)
+    await fake_ha.set_state("light.q", "on")
+    await wait_for(lambda: client.get_state("light.q"))
+
+
+async def test_command_timeout(fake_ha):
+    c = HAClient(fake_ha.url, TOKEN, backoff_base=0.05, command_timeout=0.2)
+    await c.start()
+    try:
+        fake_ha.hang_next = "call_service"
+        with pytest.raises(HAError, match="timeout"):
+            await c.call_service("light", "turn_on", {})
+    finally:
+        await c.stop()
