@@ -140,6 +140,7 @@ class ActiveCallViewModelTest {
             "dropped" to "Chiamata interrotta",
             "error" to "Errore durante la chiamata",
             "timeout" to "Chiamata terminata per inattività",
+            "expired" to "Chiamata scaduta",
             "completed" to "Chiamata terminata",
             "user" to "Chiamata terminata"
         )

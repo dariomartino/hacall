@@ -27,7 +27,9 @@ class HomeViewModelTest {
     private var key: String? = "k"
     private var usedKey: String? = "unset"
 
-    private fun vm() = HomeViewModel(prefs, { _, k -> usedKey = k; api }, d)
+    private var fcm: suspend () -> String? = { "fcm-t" }
+
+    private fun vm() = HomeViewModel(prefs, { _, k -> usedKey = k; api }, d, fcmToken = { fcm() })
     private val call = CallDto(callId = "c1", status = "completed", createdAt = 1700000000.0)
 
     @Before fun setup() {
@@ -85,5 +87,31 @@ class HomeViewModelTest {
         assertThat(vm.uiState.value.message).isEqualTo("Una chiamata è già in corso")
         vm.clearMessage()
         assertThat(vm.uiState.value.message).isNull()
+    }
+
+    @Test fun refreshResendsFcmTokenWhenPaired() {
+        vm()
+        coVerify(exactly = 1) { api.putFcmToken("fcm-t") }
+    }
+
+    @Test fun fcmTokenFailuresAreIgnored() {
+        coEvery { api.putFcmToken(any()) } throws IOException("down")
+        assertThat(vm().uiState.value.lastCall).isEqualTo(call)
+        fcm = { throw IllegalStateException("no firebase") }
+        assertThat(vm().uiState.value.lastCall).isEqualTo(call)
+    }
+
+    @Test fun unpairedDoesNotSendFcmToken() {
+        key = null
+        vm()
+        coVerify(exactly = 0) { api.putFcmToken(any()) }
+    }
+
+    @Test fun staleVoiceProfileClearsDefaultAndExplains() {
+        coEvery { api.testCall(any(), any()) } throws BackendException(422, "unknown_voice_profile")
+        val vm = vm()
+        vm.testCall()
+        assertThat(vm.uiState.value.message).isEqualTo("Profilo voce non più disponibile, scegline un altro")
+        coVerify { prefs.updateDefaultVoiceProfile("") }
     }
 }

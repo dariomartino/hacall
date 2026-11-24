@@ -19,8 +19,8 @@ interface CallSocket {
     interface Listener {
         fun onText(text: String)
         fun onBinary(bytes: ByteArray)
-        /** Called once when the socket is gone; [error] is null for a normal close. */
-        fun onClosed(error: Throwable?)
+        /** Called once when the socket is gone; [error] is null for a close handshake with [code]. */
+        fun onClosed(error: Throwable?, code: Int = 1000)
     }
 }
 
@@ -39,7 +39,7 @@ class WebSocketCallClient(
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
             }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(null)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(null, code)
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = listener.onClosed(t)
         })
     }

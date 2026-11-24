@@ -69,6 +69,7 @@ sealed interface ActiveCallUiEvent {
 fun endMessageFor(reason: String): String = when (reason) {
     "ai_unavailable" -> "Assistente non disponibile"
     "dropped" -> "Chiamata interrotta"
+    "expired" -> "Chiamata scaduta"
     "error" -> "Errore durante la chiamata"
     "timeout" -> "Chiamata terminata per inattività"
     else -> "Chiamata terminata"

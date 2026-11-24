@@ -126,6 +126,25 @@ class CallAudioEngineTest {
     }
 
     @Test
+    fun tokenRejectedCloseCodesEndAsExpired() = runTest {
+        for (code in listOf(4401, 4409)) {
+            val engine = startedEngine()
+            socket.listener.onClosed(null, code)
+            runCurrent()
+            assertThat(engine.ended.value).isEqualTo("expired")
+        }
+    }
+
+    @Test
+    fun normalCloseWithoutHangupIsDropped() = runTest {
+        val engine = startedEngine()
+        ready()
+        socket.listener.onClosed(null, 1000)
+        runCurrent()
+        assertThat(engine.ended.value).isEqualTo("dropped")
+    }
+
+    @Test
     fun hangupFromServerEndsCall() = runTest {
         val engine = startedEngine()
         val events = mutableListOf<ServerMsg>()

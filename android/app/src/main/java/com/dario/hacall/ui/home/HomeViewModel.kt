@@ -5,9 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.dario.hacall.HACallApp
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.BackendApi
+import com.dario.hacall.network.BackendException
 import com.dario.hacall.network.CallDto
 import com.dario.hacall.network.backendErrorMessage
 import com.dario.hacall.network.sharedHttpClient
+import com.dario.hacall.service.fetchFcmToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +33,8 @@ data class HomeUiState(
 class HomeViewModel(
     private val prefs: UserPreferences = HACallApp.userPreferences,
     private val apiFactory: (String, String?) -> BackendApi = { url, key -> BackendApi(url, key, sharedHttpClient) },
-    private val io: CoroutineDispatcher = Dispatchers.IO
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val fcmToken: suspend () -> String? = ::fetchFcmToken
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -54,6 +57,14 @@ class HomeViewModel(
                 _uiState.update { it.copy(haConnected = ok) }
             }
             if (key != null) {
+                // Re-send the FCM token so a rotation missed by onNewToken still reaches the backend.
+                launch {
+                    try {
+                        fcmToken()?.let { apiFactory(settings.backendUrl, key).putFcmToken(it) }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                    }
+                }
                 try {
                     val last = apiFactory(settings.backendUrl, key).calls(1, 0).firstOrNull()
                     _uiState.update { it.copy(lastCall = last) }
@@ -76,7 +87,12 @@ class HomeViewModel(
                 _uiState.update { it.copy(message = "Chiamata di prova avviata") }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                _uiState.update { it.copy(message = backendErrorMessage(e)) }
+                if (e is BackendException && e.code == 422 && e.detail == "unknown_voice_profile") {
+                    prefs.updateDefaultVoiceProfile("") // stale default: fall back to the server's
+                    _uiState.update { it.copy(message = "Profilo voce non più disponibile, scegline un altro") }
+                } else {
+                    _uiState.update { it.copy(message = backendErrorMessage(e)) }
+                }
             } finally {
                 _uiState.update { it.copy(busy = false) }
             }

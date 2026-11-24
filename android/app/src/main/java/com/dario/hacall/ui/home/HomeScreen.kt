@@ -1,6 +1,7 @@
 package com.dario.hacall.ui.home
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -73,6 +75,19 @@ fun HomeScreen(
         needs = currentNeeds(ctx)
     }
     var rationaleDismissed by rememberSaveable { mutableStateOf(false) }
+    var askedRecord by rememberSaveable { mutableStateOf(false) }
+    fun request(record: Boolean, notifications: Boolean) {
+        val list = buildList {
+            if (record) add(Manifest.permission.RECORD_AUDIO)
+            if (notifications) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (record) askedRecord = true
+        launcher.launch(list.toTypedArray())
+    }
+    val showMicRationale = (ctx as? Activity)?.let {
+        ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.RECORD_AUDIO)
+    } ?: false
+    val mic = micCard(!needs.requestRecord, rationaleDismissed, askedRecord, showMicRationale)
     val needsRuntime = needs.requestRecord || needs.requestNotifications
     if (needsRuntime && !rationaleDismissed) {
         AlertDialog(
@@ -87,11 +102,7 @@ fun HomeScreen(
             confirmButton = {
                 TextButton(onClick = {
                     rationaleDismissed = true
-                    val list = buildList {
-                        if (needs.requestRecord) add(Manifest.permission.RECORD_AUDIO)
-                        if (needs.requestNotifications) add(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    launcher.launch(list.toTypedArray())
+                    request(needs.requestRecord, needs.requestNotifications)
                 }) { Text("Continua") }
             },
             dismissButton = { TextButton(onClick = { rationaleDismissed = true }) { Text("Più tardi") } }
@@ -124,6 +135,22 @@ fun HomeScreen(
                 item {
                     Button(onClick = viewModel::testCall, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
                         Text("Chiamata di prova")
+                    }
+                }
+            }
+            if (mic != MicCard.HIDDEN) {
+                item {
+                    InfoCard("Microfono non consentito") {
+                        Text("Senza microfono le chiamate terminano con errore.")
+                        OutlinedButton(onClick = {
+                            if (mic == MicCard.OPEN_SETTINGS) {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
+                                )
+                            } else {
+                                request(record = true, notifications = false)
+                            }
+                        }) { Text(if (mic == MicCard.OPEN_SETTINGS) "Apri impostazioni" else "Consenti microfono") }
                     }
                 }
             }

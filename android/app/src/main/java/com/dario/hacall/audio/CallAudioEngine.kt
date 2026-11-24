@@ -53,7 +53,7 @@ class CallAudioEngine(
     val events: SharedFlow<ServerMsg> = _events.asSharedFlow()
 
     private val _ended = MutableStateFlow<String?>(null)
-    /** The end reason once audio has stopped: a server hangup reason, "user", "error" or "dropped". */
+    /** The end reason once audio has stopped: a server hangup reason, "user", "error", "expired" or "dropped". */
     val ended: StateFlow<String?> = _ended.asStateFlow()
 
     private val _levels = MutableStateFlow(0f)
@@ -165,9 +165,10 @@ class CallAudioEngine(
             if (ending.get() == null) downlink.trySend(epoch to bytes)
         }
 
-        override fun onClosed(error: Throwable?) {
+        override fun onClosed(error: Throwable?, code: Int) {
             if (error != null && ending.get() == null) Log.w(TAG, "call socket failed: ${error.javaClass.simpleName}")
-            finish("dropped")
+            // 4401 bad/used token, 4409 call no longer ringing: the call expired before we got in
+            finish(if (code == 4401 || code == 4409) "expired" else "dropped")
         }
     }
 

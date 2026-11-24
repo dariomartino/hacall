@@ -1,5 +1,7 @@
 package com.dario.hacall.ui
 
+import com.dario.hacall.ui.home.MicCard
+import com.dario.hacall.ui.home.micCard
 import com.dario.hacall.ui.home.permissionNeeds
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
@@ -27,5 +29,24 @@ class PermissionNeedsTest {
     @Test fun allGrantedNeedsNothing() {
         val n = permissionNeeds(34, true, true, true)
         assertThat(n.requestRecord || n.requestNotifications || n.showFullScreenCard).isFalse()
+    }
+
+    @Test fun micCardHiddenWhenGrantedOrDialogStillShown() {
+        assertThat(micCard(recordGranted = true, rationaleDismissed = true, askedBefore = true, showRationale = false))
+            .isEqualTo(MicCard.HIDDEN)
+        assertThat(micCard(recordGranted = false, rationaleDismissed = false, askedBefore = false, showRationale = false))
+            .isEqualTo(MicCard.HIDDEN)
+    }
+
+    @Test fun micCardRequestsAgainWhileSystemStillAsks() {
+        assertThat(micCard(false, rationaleDismissed = true, askedBefore = false, showRationale = false))
+            .isEqualTo(MicCard.REQUEST)
+        assertThat(micCard(false, rationaleDismissed = true, askedBefore = true, showRationale = true))
+            .isEqualTo(MicCard.REQUEST)
+    }
+
+    @Test fun micCardOpensSettingsWhenPermanentlyDenied() {
+        assertThat(micCard(false, rationaleDismissed = true, askedBefore = true, showRationale = false))
+            .isEqualTo(MicCard.OPEN_SETTINGS)
     }
 }
