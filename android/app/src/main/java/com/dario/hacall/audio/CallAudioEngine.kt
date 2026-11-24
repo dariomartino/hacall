@@ -63,7 +63,9 @@ class CallAudioEngine(
     /** True from the server's ready until the call starts ending; a state, so a late collector can't miss it. */
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
-    @Volatile private var muted = false
+    private val _muted = MutableStateFlow(false)
+    /** Mic muted; the engine is the single owner, the UI only reads it. */
+    val muted: StateFlow<Boolean> = _muted.asStateFlow()
     @Volatile private var socket: CallSocket? = null
     // Each chunk carries the clear() epoch it arrived in; chunks from before a clear are dropped,
     // including one the playback loop already took from the channel.
@@ -108,8 +110,8 @@ class CallAudioEngine(
     }
 
     fun setMuted(b: Boolean) {
-        if (muted == b) return
-        muted = b
+        if (_muted.value == b) return
+        _muted.value = b
         if (ending.get() == null) socket?.send(muteMsg(b))
     }
 
@@ -133,7 +135,7 @@ class CallAudioEngine(
                 if (filled == UPLINK_FRAME_BYTES) {
                     filled = 0
                     // The backend ignores audio before ready and while muted; don't waste it on the wire.
-                    if (_ready.value && !muted && socket?.send(frame.copyOf()) == true) {
+                    if (_ready.value && !_muted.value && socket?.send(frame.copyOf()) == true) {
                         _levels.value = AudioVisualizerHelper.calculateNormalizedAmplitude(frame)
                     }
                 }

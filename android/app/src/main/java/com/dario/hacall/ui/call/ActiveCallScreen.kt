@@ -29,11 +29,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.dario.hacall.network.models.TranscriptionMessage
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import com.dario.hacall.audio.AudioVisualizerHelper
 import com.dario.hacall.service.CallState
 import com.dario.hacall.ui.theme.*
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveCallScreen(
     callId: String,
@@ -53,18 +54,15 @@ fun ActiveCallScreen(
     }
 
     // Scroll to bottom when new transcription arrives
-    LaunchedEffect(uiState.transcriptions.size, uiState.inProgressTranscript) {
-        val totalItems = uiState.transcriptions.size + if (uiState.inProgressTranscript.isNotBlank()) 1 else 0
+    LaunchedEffect(uiState.lines.size, uiState.inProgress) {
+        val totalItems = uiState.lines.size + if (uiState.inProgress != null) 1 else 0
         if (totalItems > 0) {
             listState.animateScrollToItem(totalItems - 1)
         }
     }
 
-    // Trigger onCallEnded when disconnected
-    LaunchedEffect(uiState.callState) {
-        if (uiState.callState == CallState.DISCONNECTED) {
-            onCallEnded()
-        }
+    LaunchedEffect(uiState.finish) {
+        if (uiState.finish) onCallEnded()
     }
 
     Box(
@@ -97,79 +95,10 @@ fun ActiveCallScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Chiamata Terminata",
+                        text = uiState.endMessage ?: "Chiamata terminata",
                         color = Color.White,
                         style = MaterialTheme.typography.titleLarge
                     )
-                }
-            }
-        }
-
-        // Action Confirmation Bottom Sheet
-        if (uiState.showActionConfirmationSheet && uiState.proposedAction != null) {
-            ModalBottomSheet(
-                onDismissRequest = { viewModel.onEvent(ActiveCallUiEvent.DismissConfirmationSheet) },
-                containerColor = DarkSurface
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = AlarmoAmber,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "Conferma Verbale Richiesta",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = uiState.proposedAction?.description ?: "",
-                        style = MaterialTheme.typography.bodyLarge,
-                        textAlign = TextAlign.Center,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Servizio: ${uiState.proposedAction?.service} (${uiState.proposedAction?.targetEntity})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "Pronuncia 'Sì' per confermare oppure tocca il pulsante.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.Gray,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.onEvent(ActiveCallUiEvent.ConfirmProposedAction(false)) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Annulla", color = Color.White)
-                        }
-                        Button(
-                            onClick = { viewModel.onEvent(ActiveCallUiEvent.ConfirmProposedAction(true)) },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = CallGreen)
-                        ) {
-                            Text("Conferma", color = Color.White)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
                 }
             }
         }
@@ -333,18 +262,34 @@ fun ActiveCallLayout(
                 .padding(top = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            uiState.avatar?.let {
+                Image(
+                    bitmap = it.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.size(72.dp).clip(CircleShape)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (uiState.personaName.isNotBlank()) {
+                Text(
+                    text = uiState.personaName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+            }
             Text(
                 text = uiState.title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.7f),
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(4.dp))
             val minutes = uiState.callDurationSeconds / 60
             val seconds = uiState.callDurationSeconds % 60
             Text(
-                text = String.format("%02d:%02d", minutes, seconds),
+                text = if (uiState.connected) String.format("%02d:%02d", minutes, seconds) else "Connessione…",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Light,
                 color = HAPrimaryLight
@@ -355,11 +300,11 @@ fun ActiveCallLayout(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(CallGreen)
+                        .background(if (uiState.connected) CallGreen else AlarmoAmber)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "VoIP Attivo • AI: ${uiState.aiProvider.uppercase()}",
+                    text = if (uiState.connected) "In chiamata" else "Connessione…",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.7f)
                 )
@@ -374,13 +319,26 @@ fun ActiveCallLayout(
                 .padding(vertical = 12.dp)
         ) {
             // Waveform Canvas
+            // Static shape scaled by the real loudness of the audio; no time-based animation.
             DualSineWaveformCanvas(
-                bars = uiState.waveformBars,
+                bars = remember(uiState.level) { AudioVisualizerHelper.generateWaveformBars(uiState.level, 32, 0f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(64.dp)
                     .padding(horizontal = 8.dp)
             )
+
+            if (uiState.needsConfirmation) {
+                Surface(color = AlarmoAmber.copy(alpha = 0.2f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "L'assistente attende la tua conferma a voce",
+                        modifier = Modifier.padding(12.dp),
+                        color = AlarmoAmber,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -392,7 +350,7 @@ fun ActiveCallLayout(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (uiState.transcriptions.isEmpty() && uiState.inProgressTranscript.isBlank()) {
+                if (uiState.lines.isEmpty() && uiState.inProgress == null) {
                     item {
                         Box(
                             modifier = Modifier
@@ -409,20 +367,12 @@ fun ActiveCallLayout(
                     }
                 }
 
-                items(uiState.transcriptions) { msg ->
-                    TranscriptBubble(message = msg)
+                items(uiState.lines) { line ->
+                    TranscriptBubble(line = line, isFinal = true)
                 }
 
-                if (uiState.inProgressTranscript.isNotBlank()) {
-                    item {
-                        TranscriptBubble(
-                            message = TranscriptionMessage(
-                                sender = "user",
-                                text = uiState.inProgressTranscript,
-                                isFinal = false
-                            )
-                        )
-                    }
+                uiState.inProgress?.let { line ->
+                    item { TranscriptBubble(line = line, isFinal = false) }
                 }
             }
         }
@@ -514,8 +464,18 @@ fun DualSineWaveformCanvas(
 }
 
 @Composable
-fun TranscriptBubble(message: TranscriptionMessage) {
-    val isUser = message.sender.lowercase() == "user"
+fun TranscriptBubble(line: CallLine, isFinal: Boolean) {
+    if (line.role == CallLine.Role.ACTION) {
+        Text(
+            text = "⚙ ${line.text}",
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.labelMedium,
+            color = AlarmoAmber,
+            textAlign = TextAlign.Center
+        )
+        return
+    }
+    val isUser = line.role == CallLine.Role.USER
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -545,7 +505,7 @@ fun TranscriptBubble(message: TranscriptionMessage) {
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (isUser) "Tu" else "Assistente HA",
+                        text = if (isUser) "Tu" else "Assistente",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isUser) HAPrimaryLight else HASecondaryLight,
                         fontWeight = FontWeight.Bold
@@ -553,12 +513,20 @@ fun TranscriptBubble(message: TranscriptionMessage) {
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = message.text + if (!message.isFinal) " …" else "",
+                    text = line.text + if (!isFinal) " …" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White,
-                    fontStyle = if (!message.isFinal) FontStyle.Italic else FontStyle.Normal
+                    fontStyle = if (!isFinal) FontStyle.Italic else FontStyle.Normal
                 )
             }
         }
     }
 }
+
+// shortcut: kept only for the old Room-backed history screen, delete with it in Task A6.
+@Composable
+fun TranscriptBubble(message: com.dario.hacall.network.models.TranscriptionMessage) =
+    TranscriptBubble(
+        CallLine(if (message.sender.lowercase() == "user") CallLine.Role.USER else CallLine.Role.ASSISTANT, message.text),
+        message.isFinal
+    )

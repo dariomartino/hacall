@@ -1,19 +1,27 @@
 package com.dario.hacall.ui
 
-import com.dario.hacall.data.local.dao.CallHistoryDao
-import com.dario.hacall.data.local.entity.CallRecordEntity
-import com.dario.hacall.data.preferences.UserPreferences
-import com.dario.hacall.network.models.ActionProposedMessage
-import com.dario.hacall.network.models.TranscriptionMessage
+import com.dario.hacall.audio.CallAudioEngine
+import com.dario.hacall.audio.PcmSink
+import com.dario.hacall.audio.PcmSource
+import com.dario.hacall.network.CallSocket
+import com.dario.hacall.service.CallEvent
 import com.dario.hacall.service.CallState
 import com.dario.hacall.ui.call.ActiveCallUiEvent
 import com.dario.hacall.ui.call.ActiveCallViewModel
+import com.dario.hacall.ui.call.CallLine
+import com.dario.hacall.ui.call.PersonaView
 import com.google.common.truth.Truth.assertThat
-import io.mockk.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -23,174 +31,176 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-// Robolectric: answer/decline without a Telecom connection use the app context (fallback path).
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 @OptIn(ExperimentalCoroutinesApi::class)
 class ActiveCallViewModelTest {
 
-    private val testDispatcher = UnconfinedTestDispatcher()
-    private val mockCallHistoryDao = mockk<CallHistoryDao>(relaxed = true)
-    private val mockUserPreferences = mockk<UserPreferences>(relaxed = true)
-
-    @Before
-    fun setup() {
-        Dispatchers.setMain(testDispatcher)
+    private class Source : PcmSource { override fun frames(): Flow<ByteArray> = emptyFlow() }
+    private class Sink : PcmSink {
+        override fun start() {}
+        override fun write(pcm: ByteArray) {}
+        override fun clear() {}
+        override fun stop() {}
+    }
+    private class Socket : CallSocket {
+        lateinit var listener: CallSocket.Listener
+        val texts = mutableListOf<String>()
+        override fun open(listener: CallSocket.Listener) { this.listener = listener }
+        override fun send(text: String) = true.also { texts += text }
+        override fun send(bytes: ByteArray) = true
+        override fun close() {}
     }
 
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
+    private val engines = MutableStateFlow<CallAudioEngine?>(null)
+    private val events = MutableSharedFlow<CallEvent>(extraBufferCapacity = 16)
+    private val speaker = mutableListOf<Boolean>()
+    private lateinit var socket: Socket
+
+    @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
+    @After fun tearDown() { Dispatchers.resetMain() }
+
+    private fun vm() = ActiveCallViewModel(
+        engines = engines,
+        callEvents = events,
+        setSpeaker = { speaker += it },
+        loadPersona = { PersonaView("Maria", null) },
+        closeDelayMs = 2000
+    )
+
+    private fun TestScope.engine() {
+        val e = CallAudioEngine(backgroundScope, { Socket().also { socket = it } }, Source(), Sink())
+        e.start("https://ha.example.com", "c1", "tok")
+        runCurrent()
+        engines.value = e
     }
 
-    @Test
-    fun testInitializeIncomingCallSetsRingingState() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
+    private fun send(json: String) = socket.listener.onText(json)
 
-        viewModel.initializeCall("call-123", isIncoming = true, title = "Allarme Finestra", prompt = "Finestra aperta")
-
-        val state = viewModel.uiState.value
-        assertThat(state.callId).isEqualTo("call-123")
-        assertThat(state.callState).isEqualTo(CallState.RINGING)
-        assertThat(state.title).isEqualTo("Allarme Finestra")
-        assertThat(state.prompt).isEqualTo("Finestra aperta")
-    }
-
-    @Test
-    fun testAnswerCallTransitionsToActive() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-        viewModel.initializeCall("call-123", isIncoming = true)
-
-        viewModel.onEvent(ActiveCallUiEvent.AnswerCall)
-
-        assertThat(viewModel.uiState.value.callState).isEqualTo(CallState.ACTIVE)
-        viewModel.onEvent(ActiveCallUiEvent.EndCall)
-    }
-
-    @Test
-    fun testAnswerAndDeclineIgnoredUnlessRinging() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-        viewModel.initializeCall("call-dbl", isIncoming = true)
-
-        viewModel.onEvent(ActiveCallUiEvent.AnswerCall)
-        viewModel.onEvent(ActiveCallUiEvent.DeclineCall)
-
-        assertThat(viewModel.uiState.value.callState).isEqualTo(CallState.ACTIVE)
-        coVerify(exactly = 0) { mockCallHistoryDao.insertCall(match { it.status == "REJECTED" }) }
-        viewModel.onEvent(ActiveCallUiEvent.EndCall)
-    }
-
-    @Test
-    fun testDeclineCallTransitionsToDisconnectedAndPersists() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-        viewModel.initializeCall("call-123", isIncoming = true)
-
-        viewModel.onEvent(ActiveCallUiEvent.DeclineCall)
-
-        assertThat(viewModel.uiState.value.callState).isEqualTo(CallState.DISCONNECTED)
-        coVerify { mockCallHistoryDao.insertCall(match { it.status == "REJECTED" }) }
+    private fun TestScope.activeVm(): ActiveCallViewModel {
+        engines.value = null // the holder clears the previous call's engine
+        val vm = vm()
+        vm.initializeCall("c1", isIncoming = false, title = "Allarme", personaId = "p1")
+        engine()
+        runCurrent()
+        send("""{"type":"ready","call_id":"c1","in_sample_rate":16000,"out_sample_rate":24000}""")
+        runCurrent()
+        return vm
     }
 
     @Test
-    fun testEndCallTransitionsToDisconnectedAndPersistsCompleted() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-        viewModel.initializeCall("call-123", isIncoming = false)
-
-        viewModel.onEvent(ActiveCallUiEvent.EndCall)
-
-        assertThat(viewModel.uiState.value.callState).isEqualTo(CallState.DISCONNECTED)
-        coVerify { mockCallHistoryDao.insertCall(match { it.status == "COMPLETED" }) }
+    fun connectingUntilReadyThenConnected() = runTest {
+        val vm = vm()
+        vm.initializeCall("c1", isIncoming = false, personaId = "p1")
+        engine(); runCurrent()
+        assertThat(vm.uiState.value.connected).isFalse()
+        send("""{"type":"ready","call_id":"c1","in_sample_rate":16000,"out_sample_rate":24000}""")
+        runCurrent()
+        assertThat(vm.uiState.value.connected).isTrue()
+        assertThat(vm.uiState.value.personaName).isEqualTo("Maria")
     }
 
     @Test
-    fun testAudioControlsToggles() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-
-        viewModel.onEvent(ActiveCallUiEvent.ToggleMute(true))
-        assertThat(viewModel.uiState.value.isMuted).isTrue()
-
-        viewModel.onEvent(ActiveCallUiEvent.ToggleMute(false))
-        assertThat(viewModel.uiState.value.isMuted).isFalse()
-
-        viewModel.onEvent(ActiveCallUiEvent.ToggleSpeakerphone(true))
-        assertThat(viewModel.uiState.value.isSpeakerphoneOn).isTrue()
+    fun transcriptsAppended() = runTest {
+        val vm = activeVm()
+        send("""{"type":"transcript","role":"user","text":"Accendi","final":false}""")
+        runCurrent()
+        assertThat(vm.uiState.value.inProgress?.text).isEqualTo("Accendi")
+        assertThat(vm.uiState.value.lines).isEmpty()
+        send("""{"type":"transcript","role":"user","text":"Accendi la luce","final":true}""")
+        send("""{"type":"transcript","role":"assistant","text":"Fatto","final":true}""")
+        runCurrent()
+        assertThat(vm.uiState.value.inProgress).isNull()
+        assertThat(vm.uiState.value.lines.map { it.role to it.text }).containsExactly(
+            CallLine.Role.USER to "Accendi la luce", CallLine.Role.ASSISTANT to "Fatto"
+        ).inOrder()
     }
 
     @Test
-    fun testWaveformBarsUpdatedOnAmplitude() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-
-        viewModel.onEvent(ActiveCallUiEvent.UpdateAmplitude(0.75f))
-
-        val state = viewModel.uiState.value
-        assertThat(state.currentRmsAmplitude).isEqualTo(0.75f)
-        assertThat(state.waveformBars).hasLength(32)
-        // Bars should not be all baseline when amplitude is high
-        assertThat(state.waveformBars.any { it > 0.05f }).isTrue()
+    fun actionNeedsConfirmationShowsBanner() = runTest {
+        val vm = activeVm()
+        send("""{"type":"action","status":"needs_confirmation","service":"light.turn_on","entity_id":"light.x","message":"Accendo?"}""")
+        runCurrent()
+        assertThat(vm.uiState.value.needsConfirmation).isTrue()
+        send("""{"type":"action","status":"executed","service":"light.turn_on","entity_id":"light.x","message":"Luce accesa"}""")
+        runCurrent()
+        assertThat(vm.uiState.value.needsConfirmation).isFalse()
+        val last = vm.uiState.value.lines.last()
+        assertThat(last.role).isEqualTo(CallLine.Role.ACTION)
+        assertThat(last.text).isEqualTo("Luce accesa")
     }
 
     @Test
-    fun testNaNAndInfiniteAmplitudeHandledSafely() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-
-        viewModel.onEvent(ActiveCallUiEvent.UpdateAmplitude(Float.NaN))
-        assertThat(viewModel.uiState.value.currentRmsAmplitude).isEqualTo(0.0f)
-        assertThat(viewModel.uiState.value.waveformBars.all { !it.isNaN() }).isTrue()
-
-        viewModel.onEvent(ActiveCallUiEvent.UpdateAmplitude(Float.POSITIVE_INFINITY))
-        assertThat(viewModel.uiState.value.currentRmsAmplitude).isEqualTo(1.0f)
-        assertThat(viewModel.uiState.value.waveformBars.all { !it.isNaN() }).isTrue()
-
-        viewModel.onEvent(ActiveCallUiEvent.UpdateAmplitude(-5.0f))
-        assertThat(viewModel.uiState.value.currentRmsAmplitude).isEqualTo(0.0f)
-        assertThat(viewModel.uiState.value.waveformBars.all { !it.isNaN() }).isTrue()
-    }
-
-    @Test
-    fun testStreamingTranscriptionFeed() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
-
-        // Partial user transcript
-        viewModel.onEvent(
-            ActiveCallUiEvent.ReceiveTranscription(
-                TranscriptionMessage(sender = "user", text = "Voglio spegnere", isFinal = false)
-            )
+    fun endedReasonMappedToMessage() = runTest {
+        val expected = mapOf(
+            "ai_unavailable" to "Assistente non disponibile",
+            "dropped" to "Chiamata interrotta",
+            "error" to "Errore durante la chiamata",
+            "timeout" to "Chiamata terminata per inattività",
+            "completed" to "Chiamata terminata",
+            "user" to "Chiamata terminata"
         )
-        assertThat(viewModel.uiState.value.inProgressTranscript).isEqualTo("Voglio spegnere")
-        assertThat(viewModel.uiState.value.transcriptions).isEmpty()
-
-        // Final user transcript
-        viewModel.onEvent(
-            ActiveCallUiEvent.ReceiveTranscription(
-                TranscriptionMessage(sender = "user", text = "Voglio spegnere il clima", isFinal = true)
-            )
-        )
-        assertThat(viewModel.uiState.value.inProgressTranscript).isEmpty()
-        assertThat(viewModel.uiState.value.transcriptions).hasSize(1)
-        assertThat(viewModel.uiState.value.transcriptions[0].text).isEqualTo("Voglio spegnere il clima")
+        for ((reason, msg) in expected) {
+            val vm = activeVm()
+            send("""{"type":"hangup","reason":"$reason"}""")
+            runCurrent()
+            assertThat(vm.uiState.value.endMessage).isEqualTo(msg)
+        }
     }
 
     @Test
-    fun testVerbalActionConfirmationFlow() = runTest {
-        val viewModel = ActiveCallViewModel(mockCallHistoryDao, mockUserPreferences)
+    fun finishesAfterDelay() = runTest {
+        val vm = activeVm()
+        send("""{"type":"hangup","reason":"completed"}""")
+        runCurrent()
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.DISCONNECTED)
+        assertThat(vm.uiState.value.finish).isFalse()
+        advanceTimeBy(2100)
+        assertThat(vm.uiState.value.finish).isTrue()
+    }
 
-        val proposedAction = ActionProposedMessage(
-            service = "climate.turn_off",
-            targetEntity = "climate.salotto",
-            description = "Spegni climatizzatore salotto"
-        )
+    @Test
+    fun muteGoesThroughEngineAndIsReflected() = runTest {
+        val vm = activeVm()
+        vm.onEvent(ActiveCallUiEvent.ToggleMute(true))
+        runCurrent()
+        assertThat(socket.texts).contains("""{"type":"mute","muted":true}""")
+        assertThat(vm.uiState.value.isMuted).isTrue()
+    }
 
-        viewModel.onEvent(ActiveCallUiEvent.ProposeAction(proposedAction))
+    @Test
+    fun speakerCallsHolderAndReflectsRoute() = runTest {
+        val vm = activeVm()
+        vm.onEvent(ActiveCallUiEvent.ToggleSpeakerphone(true))
+        assertThat(speaker).containsExactly(true)
+        assertThat(vm.uiState.value.isSpeakerphoneOn).isTrue()
+        events.tryEmit(CallEvent.AudioStateChanged(false, android.telecom.CallAudioState.ROUTE_EARPIECE))
+        runCurrent()
+        assertThat(vm.uiState.value.isSpeakerphoneOn).isFalse()
+    }
 
-        assertThat(viewModel.uiState.value.showActionConfirmationSheet).isTrue()
-        assertThat(viewModel.uiState.value.proposedAction).isEqualTo(proposedAction)
+    @Test
+    fun ringingCallEndedFromOutsideFinishes() = runTest {
+        val vm = vm()
+        vm.initializeCall("c1", isIncoming = true)
+        runCurrent()
+        events.tryEmit(CallEvent.Disconnected("other"))
+        runCurrent()
+        assertThat(vm.uiState.value.finish).isFalse()
+        events.tryEmit(CallEvent.Rejected("c1"))
+        runCurrent()
+        assertThat(vm.uiState.value.finish).isTrue()
+    }
 
-        // Confirm action
-        viewModel.onEvent(ActiveCallUiEvent.ConfirmProposedAction(approved = true))
-
-        assertThat(viewModel.uiState.value.showActionConfirmationSheet).isFalse()
-        assertThat(viewModel.uiState.value.proposedAction).isNull()
-        // Assistant confirmation should be added to transcript
-        assertThat(viewModel.uiState.value.transcriptions.any { it.text.contains("Eseguo l'azione") }).isTrue()
+    @Test
+    fun reinitWithNewCallIdResetsState() = runTest {
+        val vm = vm()
+        vm.initializeCall("c1", isIncoming = true, title = "A", callToken = "t1")
+        vm.initializeCall("c1", isIncoming = true, title = "ignored")
+        assertThat(vm.uiState.value.title).isEqualTo("A")
+        vm.initializeCall("c2", isIncoming = true, title = "B", callToken = "t2")
+        assertThat(vm.uiState.value.callId).isEqualTo("c2")
+        assertThat(vm.uiState.value.title).isEqualTo("B")
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.RINGING)
     }
 }

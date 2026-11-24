@@ -1,29 +1,40 @@
 package com.dario.hacall.ui.call
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.telecom.CallAudioState
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dario.hacall.HACallApp
-import com.dario.hacall.audio.AudioVisualizerHelper
-import com.dario.hacall.data.local.dao.CallHistoryDao
-import com.dario.hacall.data.local.entity.CallRecordEntity
-import com.dario.hacall.data.preferences.UserPreferences
-import com.dario.hacall.network.models.ActionProposedMessage
-import com.dario.hacall.network.models.TranscriptionMessage
-import android.content.Context
+import com.dario.hacall.audio.CallAudioEngine
+import com.dario.hacall.data.persona.computeSampleSize
+import com.dario.hacall.network.ServerMsg
 import com.dario.hacall.service.AnsweredCall
+import com.dario.hacall.service.CallEngineHolder
+import com.dario.hacall.service.CallEvent
 import com.dario.hacall.service.CallState
 import com.dario.hacall.service.HACallConnectionManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.withContext
 import java.util.UUID
+
+data class CallLine(val role: Role, val text: String) {
+    enum class Role { USER, ASSISTANT, ACTION }
+}
+
+class PersonaView(val name: String, val avatar: Bitmap?)
 
 data class ActiveCallUiState(
     val callId: String = "",
@@ -32,60 +43,19 @@ data class ActiveCallUiState(
     val priority: String = "medium",
     val callState: CallState = CallState.ACTIVE,
     val callDurationSeconds: Int = 0,
+    val connected: Boolean = false,
     val isMuted: Boolean = false,
     val isSpeakerphoneOn: Boolean = false,
-    val currentRmsAmplitude: Float = 0.05f,
-    val waveformBars: FloatArray = FloatArray(32) { 0.05f },
-    val transcriptions: List<TranscriptionMessage> = emptyList(),
-    val inProgressTranscript: String = "",
-    val proposedAction: ActionProposedMessage? = null,
-    val showActionConfirmationSheet: Boolean = false,
-    val aiProvider: String = "gemini",
-    val errorMessage: String? = null
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (javaClass != other?.javaClass) return false
-
-        other as ActiveCallUiState
-        return callId == other.callId &&
-                title == other.title &&
-                prompt == other.prompt &&
-                priority == other.priority &&
-                callState == other.callState &&
-                callDurationSeconds == other.callDurationSeconds &&
-                isMuted == other.isMuted &&
-                isSpeakerphoneOn == other.isSpeakerphoneOn &&
-                currentRmsAmplitude == other.currentRmsAmplitude &&
-                waveformBars.contentEquals(other.waveformBars) &&
-                transcriptions == other.transcriptions &&
-                inProgressTranscript == other.inProgressTranscript &&
-                proposedAction == other.proposedAction &&
-                showActionConfirmationSheet == other.showActionConfirmationSheet &&
-                aiProvider == other.aiProvider &&
-                errorMessage == other.errorMessage
-    }
-
-    override fun hashCode(): Int {
-        var result = callId.hashCode()
-        result = 31 * result + title.hashCode()
-        result = 31 * result + prompt.hashCode()
-        result = 31 * result + priority.hashCode()
-        result = 31 * result + callState.hashCode()
-        result = 31 * result + callDurationSeconds
-        result = 31 * result + isMuted.hashCode()
-        result = 31 * result + isSpeakerphoneOn.hashCode()
-        result = 31 * result + currentRmsAmplitude.hashCode()
-        result = 31 * result + waveformBars.contentHashCode()
-        result = 31 * result + transcriptions.hashCode()
-        result = 31 * result + inProgressTranscript.hashCode()
-        result = 31 * result + (proposedAction?.hashCode() ?: 0)
-        result = 31 * result + showActionConfirmationSheet.hashCode()
-        result = 31 * result + aiProvider.hashCode()
-        result = 31 * result + (errorMessage?.hashCode() ?: 0)
-        return result
-    }
-}
+    val level: Float = 0f,
+    val personaName: String = "",
+    val avatar: Bitmap? = null,
+    val lines: List<CallLine> = emptyList(),
+    val inProgress: CallLine? = null,
+    val needsConfirmation: Boolean = false,
+    val endMessage: String? = null,
+    /** The activity should close. */
+    val finish: Boolean = false
+)
 
 sealed interface ActiveCallUiEvent {
     object AnswerCall : ActiveCallUiEvent
@@ -93,29 +63,60 @@ sealed interface ActiveCallUiEvent {
     object EndCall : ActiveCallUiEvent
     data class ToggleMute(val muted: Boolean) : ActiveCallUiEvent
     data class ToggleSpeakerphone(val speakerOn: Boolean) : ActiveCallUiEvent
-    data class ConfirmProposedAction(val approved: Boolean) : ActiveCallUiEvent
-    object DismissConfirmationSheet : ActiveCallUiEvent
-    data class UpdateAmplitude(val amplitude: Float) : ActiveCallUiEvent
-    data class ReceiveTranscription(val message: TranscriptionMessage) : ActiveCallUiEvent
-    data class ProposeAction(val action: ActionProposedMessage) : ActiveCallUiEvent
 }
 
+fun endMessageFor(reason: String): String = when (reason) {
+    "ai_unavailable" -> "Assistente non disponibile"
+    "dropped" -> "Chiamata interrotta"
+    "error" -> "Errore durante la chiamata"
+    "timeout" -> "Chiamata terminata per inattività"
+    else -> "Chiamata terminata"
+}
+
+private const val AVATAR_PX = 256
+
+private suspend fun defaultLoadPersona(personaId: String?): PersonaView {
+    val p = HACallApp.personaRepository.forCall(personaId)
+    val avatar = p.imagePath?.let { path ->
+        withContext(Dispatchers.IO) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply { inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, AVATAR_PX) }
+                )
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+    return PersonaView(p.name, avatar)
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class ActiveCallViewModel(
-    private val callHistoryDao: CallHistoryDao = HACallApp.database.callHistoryDao(),
-    private val userPreferences: UserPreferences = HACallApp.userPreferences,
-    private val appContext: () -> Context = { HACallApp.instance }
+    private val appContext: () -> Context = { HACallApp.instance },
+    private val engines: StateFlow<CallAudioEngine?> = CallEngineHolder.current,
+    private val callEvents: SharedFlow<CallEvent> = HACallConnectionManager.callEvents,
+    private val setSpeaker: (Boolean) -> Unit = CallEngineHolder::setSpeaker,
+    private val loadPersona: suspend (String?) -> PersonaView = ::defaultLoadPersona,
+    private val closeDelayMs: Long = 2000
 ) : ViewModel() {
 
     private var callToken: String = ""
     private var personaId: String? = null
+    private var initialized = false
 
     private val _uiState = MutableStateFlow(ActiveCallUiState())
     val uiState: StateFlow<ActiveCallUiState> = _uiState.asStateFlow()
 
-    private var durationTimerJob: Job? = null
-    private var visualizerJob: Job? = null
-    private var waveformPhase: Float = 0f
+    private var timerJob: Job? = null
+    private var engineJob: Job? = null
+    private var personaJob: Job? = null
+    private var eventsJob: Job? = null
 
+    /** Idempotent for the same callId; a different callId resets everything. */
     fun initializeCall(
         callId: String,
         isIncoming: Boolean,
@@ -124,184 +125,137 @@ class ActiveCallViewModel(
         callToken: String = "",
         personaId: String? = null
     ) {
+        val id = if (callId.isNotBlank()) callId else UUID.randomUUID().toString()
+        if (initialized && _uiState.value.callId == id) return
+        initialized = true
+        timerJob?.cancel(); engineJob?.cancel(); personaJob?.cancel(); eventsJob?.cancel()
         this.callToken = callToken
         this.personaId = personaId
-        val initialCallId = if (callId.isNotBlank()) callId else UUID.randomUUID().toString()
-        _uiState.update { state ->
-            state.copy(
-                callId = initialCallId,
-                title = if (title.isNotBlank()) title else "Chiamata Domotica HA",
-                prompt = prompt,
-                callState = if (isIncoming) CallState.RINGING else CallState.ACTIVE
-            )
+        _uiState.value = ActiveCallUiState(
+            callId = id,
+            title = title.ifBlank { "Chiamata Domotica HA" },
+            prompt = prompt,
+            callState = if (isIncoming) CallState.RINGING else CallState.ACTIVE
+        )
+        personaJob = viewModelScope.launch {
+            val p = try { loadPersona(personaId) } catch (e: Exception) { return@launch }
+            _uiState.update { it.copy(personaName = p.name, avatar = p.avatar) }
         }
+        eventsJob = viewModelScope.launch { callEvents.collect { onCallEvent(it) } }
+        if (!isIncoming) startEngineCollection()
+    }
 
-        if (!isIncoming) {
-            startCallTimer()
-            startVisualizerAnimation()
+    private fun onCallEvent(e: CallEvent) {
+        val s = _uiState.value
+        when (e) {
+            is CallEvent.Answered ->
+                if (e.callId == s.callId && s.callState == CallState.RINGING) activate()
+            is CallEvent.Rejected ->
+                if (e.callId == s.callId && s.callState == CallState.RINGING) endCall("user")
+            is CallEvent.Disconnected ->
+                if (e.callId == s.callId) endCall("user")
+            is CallEvent.AudioStateChanged ->
+                _uiState.update { it.copy(isSpeakerphoneOn = e.route and CallAudioState.ROUTE_SPEAKER != 0) }
+            is CallEvent.HoldChanged -> Unit
         }
     }
 
     fun onEvent(event: ActiveCallUiEvent) {
         when (event) {
-            is ActiveCallUiEvent.AnswerCall -> answerCall()
-            is ActiveCallUiEvent.DeclineCall -> declineCall()
-            is ActiveCallUiEvent.EndCall -> endCall()
-            is ActiveCallUiEvent.ToggleMute -> toggleMute(event.muted)
-            is ActiveCallUiEvent.ToggleSpeakerphone -> toggleSpeakerphone(event.speakerOn)
-            is ActiveCallUiEvent.ConfirmProposedAction -> confirmProposedAction(event.approved)
-            is ActiveCallUiEvent.DismissConfirmationSheet -> dismissConfirmationSheet()
-            is ActiveCallUiEvent.UpdateAmplitude -> updateAudioAmplitude(event.amplitude)
-            is ActiveCallUiEvent.ReceiveTranscription -> receiveTranscription(event.message)
-            is ActiveCallUiEvent.ProposeAction -> proposeAction(event.action)
-        }
-    }
-
-    private fun answerCall() {
-        if (_uiState.value.callState != CallState.RINGING) return
-        val s = _uiState.value
-        HACallConnectionManager.answer(appContext(), AnsweredCall(s.callId, callToken, personaId, s.title))
-        _uiState.update { it.copy(callState = CallState.ACTIVE) }
-        startCallTimer()
-        startVisualizerAnimation()
-    }
-
-    private fun declineCall() {
-        if (_uiState.value.callState != CallState.RINGING) return
-        durationTimerJob?.cancel()
-        visualizerJob?.cancel()
-        HACallConnectionManager.reject(appContext(), _uiState.value.callId)
-        _uiState.update { it.copy(callState = CallState.DISCONNECTED) }
-        persistCallRecord("REJECTED")
-    }
-
-    private fun endCall() {
-        durationTimerJob?.cancel()
-        visualizerJob?.cancel()
-        HACallConnectionManager.endActiveCall(appContext(), _uiState.value.callId)
-        _uiState.update { it.copy(callState = CallState.DISCONNECTED) }
-        persistCallRecord("COMPLETED")
-    }
-
-    private fun toggleMute(muted: Boolean) {
-        _uiState.update { it.copy(isMuted = muted) }
-    }
-
-    private fun toggleSpeakerphone(speakerOn: Boolean) {
-        _uiState.update { it.copy(isSpeakerphoneOn = speakerOn) }
-    }
-
-    private fun confirmProposedAction(approved: Boolean) {
-        val action = _uiState.value.proposedAction
-        _uiState.update {
-            it.copy(
-                showActionConfirmationSheet = false,
-                proposedAction = null
-            )
-        }
-        if (approved && action != null) {
-            // Append assistant confirmation note to transcript
-            val confirmMsg = TranscriptionMessage(
-                sender = "assistant",
-                text = "Eseguo l'azione: ${action.description}",
-                isFinal = true
-            )
-            receiveTranscription(confirmMsg)
-        }
-    }
-
-    private fun dismissConfirmationSheet() {
-        _uiState.update { it.copy(showActionConfirmationSheet = false) }
-    }
-
-    private fun updateAudioAmplitude(amplitude: Float) {
-        val clamped = if (amplitude.isNaN() || amplitude < 0.0f) 0.0f else amplitude.coerceAtMost(1.0f)
-        waveformPhase += 0.2f
-        val bars = AudioVisualizerHelper.generateWaveformBars(clamped, 32, waveformPhase)
-        _uiState.update {
-            it.copy(
-                currentRmsAmplitude = clamped,
-                waveformBars = bars
-            )
-        }
-    }
-
-    private fun receiveTranscription(message: TranscriptionMessage) {
-        _uiState.update { state ->
-            if (message.isFinal) {
-                state.copy(
-                    transcriptions = state.transcriptions + message,
-                    inProgressTranscript = ""
-                )
-            } else {
-                state.copy(
-                    inProgressTranscript = message.text
-                )
+            ActiveCallUiEvent.AnswerCall -> answerCall()
+            ActiveCallUiEvent.DeclineCall -> declineCall()
+            ActiveCallUiEvent.EndCall -> userEndCall()
+            is ActiveCallUiEvent.ToggleMute -> engines.value?.setMuted(event.muted)
+            is ActiveCallUiEvent.ToggleSpeakerphone -> {
+                setSpeaker(event.speakerOn)
+                _uiState.update { it.copy(isSpeakerphoneOn = event.speakerOn) }
             }
         }
     }
 
-    private fun proposeAction(action: ActionProposedMessage) {
-        _uiState.update {
-            it.copy(
-                proposedAction = action,
-                showActionConfirmationSheet = true
-            )
+    private fun activate() {
+        _uiState.update { it.copy(callState = CallState.ACTIVE) }
+        startEngineCollection()
+    }
+
+    private fun answerCall() {
+        val s = _uiState.value
+        if (s.callState != CallState.RINGING) return
+        activate() // before answer(): a second tap is ignored by the state check
+        HACallConnectionManager.answer(appContext(), AnsweredCall(s.callId, callToken, personaId, s.title))
+    }
+
+    private fun declineCall() {
+        val s = _uiState.value
+        if (s.callState != CallState.RINGING) return
+        endCall("user")
+        HACallConnectionManager.reject(appContext(), s.callId)
+    }
+
+    private fun userEndCall() {
+        val s = _uiState.value
+        if (s.callState == CallState.DISCONNECTED) return
+        HACallConnectionManager.endActiveCall(appContext(), s.callId)
+        // The engine's ended/Disconnected normally finishes the screen; do it here too in case no engine runs.
+        endCall("user")
+    }
+
+    private fun startEngineCollection() {
+        engineJob?.cancel()
+        engineJob = viewModelScope.launch {
+            engines.filterNotNull().collectLatest { e ->
+                // Subscribe to events first: they have no replay.
+                launch { e.events.collect { onServerMsg(it) } }
+                launch { e.ready.collect { r -> if (r) onReady() } }
+                launch { e.levels.collect { l -> _uiState.update { it.copy(level = l) } } }
+                launch { e.muted.collect { m -> _uiState.update { it.copy(isMuted = m) } } }
+                launch { e.ended.filterNotNull().collect { endCall(it) } }
+            }
         }
     }
 
-    private fun startCallTimer() {
-        durationTimerJob?.cancel()
-        durationTimerJob = viewModelScope.launch {
-            while (isActive && _uiState.value.callState == CallState.ACTIVE) {
+    private fun onReady() {
+        if (_uiState.value.connected || _uiState.value.callState == CallState.DISCONNECTED) return
+        _uiState.update { it.copy(connected = true) }
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            while (true) {
                 delay(1000)
                 _uiState.update { it.copy(callDurationSeconds = it.callDurationSeconds + 1) }
             }
         }
     }
 
-    private fun startVisualizerAnimation() {
-        visualizerJob?.cancel()
-        visualizerJob = viewModelScope.launch {
-            while (isActive && _uiState.value.callState == CallState.ACTIVE) {
-                delay(80)
-                val currentAmp = _uiState.value.currentRmsAmplitude
-                waveformPhase += 0.15f
-                val safeAmp = if (currentAmp.isNaN() || currentAmp < 0.05f) 0.08f else currentAmp.coerceAtMost(1.0f)
-                val bars = AudioVisualizerHelper.generateWaveformBars(
-                    safeAmp,
-                    32,
-                    waveformPhase
-                )
-                _uiState.update { it.copy(waveformBars = bars) }
+    private fun onServerMsg(m: ServerMsg) {
+        _uiState.update { s ->
+            when (m) {
+                is ServerMsg.Transcript -> {
+                    val line = CallLine(if (m.role == "user") CallLine.Role.USER else CallLine.Role.ASSISTANT, m.text)
+                    if (m.final) s.copy(lines = s.lines + line, inProgress = null) else s.copy(inProgress = line)
+                }
+                is ServerMsg.Action ->
+                    if (m.status == "needs_confirmation") s.copy(needsConfirmation = true)
+                    else s.copy(needsConfirmation = false, lines = s.lines + CallLine(CallLine.Role.ACTION, m.message))
+                else -> s
             }
         }
     }
 
-    private fun persistCallRecord(status: String) {
-        val currentState = _uiState.value
+    private fun endCall(reason: String) {
+        val was = _uiState.value.callState
+        if (was == CallState.DISCONNECTED) return
+        timerJob?.cancel()
+        _uiState.update {
+            it.copy(callState = CallState.DISCONNECTED, endMessage = endMessageFor(reason), needsConfirmation = false, inProgress = null)
+        }
         viewModelScope.launch {
-            try {
-                val transcriptJson = Json.encodeToString(currentState.transcriptions)
-                val record = CallRecordEntity(
-                    callId = if (currentState.callId.isNotBlank()) currentState.callId else UUID.randomUUID().toString(),
-                    triggerTitle = currentState.title,
-                    durationSeconds = currentState.callDurationSeconds,
-                    status = status,
-                    aiProvider = currentState.aiProvider,
-                    transcriptJson = transcriptJson,
-                    executedActionsJson = "[]"
-                )
-                callHistoryDao.insertCall(record)
-            } catch (e: Exception) {
-                // Ignore persistence errors in offline/test mode
-            }
+            if (was != CallState.RINGING) delay(closeDelayMs) // a ringing call has nothing to show
+            _uiState.update { it.copy(finish = true) }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
-        durationTimerJob?.cancel()
-        visualizerJob?.cancel()
+        timerJob?.cancel()
     }
 }
