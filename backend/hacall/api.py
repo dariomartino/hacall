@@ -1,0 +1,135 @@
+"""FastAPI app: pairing, device setup, test call, history, call WebSocket."""
+import logging
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
+from pydantic import BaseModel
+
+from hacall import auth
+from hacall.bot import Deps
+from hacall.calls import NO_ANSWER_TIMEOUT, CallService
+from hacall.store import CallRecord, Device, Persona
+
+log = logging.getLogger(__name__)
+
+TEST_TITLE = "Chiamata di prova"
+TEST_CONTEXT = "Chiamata di prova richiesta da Dario."
+_HIDDEN = {"call_token_hash", "token_expires_at", "token_used"}
+
+
+class PairBody(BaseModel):
+    code: str
+    device_name: str
+
+
+class FcmBody(BaseModel):
+    token: str
+
+
+class TestCallBody(BaseModel):
+    persona_id: str | None = None
+    voice_profile: str | None = None
+
+
+class DeclineBody(BaseModel):
+    reason: Literal["no_answer", "rejected"]
+
+
+def _public(call: CallRecord) -> dict:
+    return {k: v for k, v in asdict(call).items() if k not in _HIDDEN}
+
+
+def create_app(deps_factory: Callable[[], Awaitable[Deps]],
+               no_answer_timeout: float = NO_ANSWER_TIMEOUT) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        deps = await deps_factory()
+        try:
+            await deps.ha.start()
+            try:
+                service = CallService(deps, no_answer_timeout)
+                await service.recover()
+                if deps.pusher is None:
+                    log.error("push unavailable: calls cannot ring the app")
+                app.state.deps, app.state.calls = deps, service
+                yield
+                service.close()
+            finally:
+                await deps.ha.stop()
+        finally:
+            await deps.store.close()
+
+    app = FastAPI(lifespan=lifespan)
+
+    async def device(request: Request, authorization: Annotated[str | None, Header()] = None) -> Device:
+        try:
+            return await auth.device_from_header(request.app.state.deps.store, authorization)
+        except PermissionError:
+            raise HTTPException(401, "unauthorized")
+
+    Dev = Annotated[Device, Depends(device)]
+
+    @app.get("/health")
+    async def health(request: Request):
+        return {"ok": True, "ha_connected": request.app.state.deps.ha.connected}
+
+    @app.post("/api/pair")
+    async def pair(body: PairBody, request: Request):
+        deps = request.app.state.deps
+        try:
+            return {"device_key": await auth.pair(deps.store, deps.settings, body.code, body.device_name)}
+        except PermissionError as e:
+            raise HTTPException(429 if str(e) == "too_many_attempts" else 401, str(e))
+
+    @app.put("/api/device/fcm-token", status_code=204)
+    async def fcm_token(body: FcmBody, dev: Dev, request: Request):
+        await request.app.state.deps.store.set_fcm_token(dev.id, body.token)
+
+    @app.put("/api/personas", status_code=204)
+    async def personas(body: list[Persona], dev: Dev, request: Request):
+        try:
+            await request.app.state.deps.store.replace_personas(dev.id, body)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/voice-profiles")
+    async def voice_profiles(dev: Dev, request: Request):
+        s = request.app.state.deps.settings
+        return {"profiles": [p.model_dump() for p in s.voice_profiles], "default": s.default_voice_profile}
+
+    @app.post("/api/calls/test")
+    async def test_call(body: TestCallBody, dev: Dev, request: Request):
+        try:
+            call_id = await request.app.state.calls.start_call(
+                TEST_TITLE, TEST_CONTEXT, [], [], body.persona_id, body.voice_profile)
+        except RuntimeError as e:
+            raise HTTPException(503 if str(e) == "push_unavailable" else 409, str(e))
+        return {"call_id": call_id}
+
+    @app.post("/api/calls/{call_id}/decline", status_code=204)
+    async def decline(call_id: str, body: DeclineBody, dev: Dev, request: Request):
+        if not await request.app.state.calls.decline(call_id, body.reason):
+            raise HTTPException(409, "not_ringing")
+
+    @app.get("/api/calls")
+    async def list_calls(dev: Dev, request: Request, limit: int = 50, offset: int = 0):
+        calls = await request.app.state.deps.store.list_calls(min(max(limit, 0), 200), max(offset, 0))
+        return [_public(c) for c in calls]
+
+    @app.get("/api/calls/{call_id}")
+    async def get_call(call_id: str, dev: Dev, request: Request):
+        store = request.app.state.deps.store
+        if not (call := await store.get_call(call_id)):
+            raise HTTPException(404, "not_found")
+        return {**_public(call),
+                "transcript": [asdict(t) for t in await store.transcript(call_id)],
+                "actions": [asdict(a) for a in await store.actions(call_id)]}
+
+    @app.websocket("/ws/call/{call_id}")
+    async def call_ws(websocket: WebSocket, call_id: str, token: str = ""):
+        await websocket.app.state.calls.handle_ws(websocket, call_id, token)
+
+    return app

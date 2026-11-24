@@ -1,0 +1,132 @@
+"""Call lifecycle: ringing -> active -> final status, one call at a time."""
+import asyncio
+import logging
+import time
+import uuid
+
+from fastapi import WebSocket
+
+from hacall.auth import consume_call_token, new_call_token
+from hacall.bot import Deps, run_call
+from hacall.push import incoming_call_payload
+from hacall.settings import get_profile
+from hacall.store import CallRecord
+from hacall.tools import AllowedAction, CallScope
+
+log = logging.getLogger(__name__)
+
+NO_ANSWER_TIMEOUT = 60.0
+CALL_TOKEN_TTL = 120.0
+END_EVENT = "ha_voice_call_ended"
+# run_call end reason -> final call status
+FINAL_STATUS = {"completed": "completed", "user": "completed", "timeout": "completed",
+                "no_answer": "no_answer", "dropped": "dropped", "failed": "failed", "error": "failed"}
+
+
+class CallService:
+    def __init__(self, deps: Deps, no_answer_timeout: float = NO_ANSWER_TIMEOUT):
+        self.deps = deps
+        self._timeout = no_answer_timeout
+        self._active: str | None = None  # the single call slot
+        # Ringing calls' no-answer timers. Popping one claims the ringing -> next transition,
+        # so the timer, the WS and decline can never both win it.
+        self._timers: dict[str, asyncio.Task] = {}
+        self._scopes: dict[str, CallScope] = {}
+
+    async def recover(self) -> None:
+        """Calls left ringing/active by a previous process can never finish: fail them."""
+        for call in await self.deps.store.calls_with_status("ringing", "active"):
+            await self.deps.store.update_call(call.call_id, status="failed", ended_at=time.time(),
+                                              end_reason="restart")
+
+    def close(self) -> None:
+        for t in self._timers.values():
+            t.cancel()
+        self._timers.clear()
+
+    async def start_call(self, title: str, context: str, entities: list[str],
+                         allowed_actions: list[AllowedAction], persona_id: str | None,
+                         voice_profile: str | None, level: str = "urgente") -> str:
+        store, settings, pusher = self.deps.store, self.deps.settings, self.deps.pusher
+        if pusher is None:
+            raise RuntimeError("push_unavailable")
+        if self._active:
+            raise RuntimeError("busy")
+        call_id = uuid.uuid4().hex
+        self._active = call_id  # taken before any await: no second call can slip in
+        try:
+            tokens = await store.fcm_tokens()
+            if not tokens:
+                raise RuntimeError("no_device")
+            persona = (await store.get_persona(persona_id) if persona_id else None) \
+                or await store.default_persona()
+            try:
+                profile = get_profile(settings, voice_profile or (persona and persona.voice_profile))
+            except KeyError:
+                profile = get_profile(settings, None)
+            token, token_hash = new_call_token()
+            now = time.time()
+            pid = persona.id if persona else persona_id
+            await store.create_call(CallRecord(
+                call_id=call_id, title=title, context=context, persona_id=pid, voice_profile=profile.name,
+                status="ringing", call_token_hash=token_hash, token_expires_at=now + CALL_TOKEN_TTL,
+                token_used=False, created_at=now, answered_at=None, ended_at=None, end_reason=None))
+        except BaseException:
+            self._active = None
+            raise
+        self._scopes[call_id] = CallScope(entities=entities, allowed_actions=allowed_actions)
+        self._timers[call_id] = asyncio.create_task(self._no_answer(call_id))
+        payload = incoming_call_payload(call_id, token, title, pid or "", level, int(now * 1000))
+        for bad in await pusher.send_incoming_call(tokens, payload):
+            await store.drop_fcm_token(bad)
+        return call_id
+
+    async def decline(self, call_id: str, reason: str) -> bool:
+        """App declined a ringing call (reason "rejected" | "no_answer"); False if not ringing."""
+        timer = self._timers.pop(call_id, None)
+        if timer is None:
+            return False
+        timer.cancel()
+        await self._end(call_id, reason, reason)
+        return True
+
+    async def handle_ws(self, websocket: WebSocket, call_id: str, token: str) -> None:
+        await websocket.accept()
+        try:
+            call = await consume_call_token(self.deps.store, call_id, token, time.time())
+        except PermissionError:
+            await websocket.close(4401)
+            return
+        timer = self._timers.pop(call_id, None)
+        if timer is None or call.status != "ringing":
+            await websocket.close(4409)
+            return
+        timer.cancel()
+        reason = "failed"
+        try:
+            await self.deps.store.update_call(call_id, status="active", answered_at=time.time())
+            reason = await run_call(websocket, call, self.deps, self._scopes[call_id])
+        except Exception:
+            log.exception("call %s failed", call_id)
+        finally:
+            # shielded: a server shutdown cancelling the handler must still close the record
+            await asyncio.shield(self._end(call_id, FINAL_STATUS.get(reason, "failed"), reason))
+
+    async def _no_answer(self, call_id: str) -> None:
+        await asyncio.sleep(self._timeout)
+        if self._timers.pop(call_id, None) is not None:
+            await self._end(call_id, "no_answer", "no_answer")
+
+    async def _end(self, call_id: str, status: str, reason: str) -> None:
+        if self._active == call_id:
+            self._active = None
+        self._scopes.pop(call_id, None)
+        store = self.deps.store
+        await store.update_call(call_id, status=status, ended_at=time.time(), end_reason=reason)
+        call = await store.get_call(call_id)
+        summary = "\n".join(f"{t.role}: {t.text}" for t in (await store.transcript(call_id))[-5:])
+        try:
+            await self.deps.ha.fire_event(END_EVENT, {"call_id": call_id, "title": call.title,
+                                                      "status": status, "summary": summary})
+        except Exception as e:
+            log.error("could not fire %s for call %s: %s", END_EVENT, call_id, e)

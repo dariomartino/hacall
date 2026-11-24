@@ -1,0 +1,330 @@
+"""API + CallService tests: real Store (tmp), real HAClient against a FakeHA, FakePusher, fake LLM."""
+import asyncio
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from hacall import auth
+from hacall.api import create_app
+from hacall.bot import Deps
+from hacall.ha import HAClient
+from hacall.settings import Settings, VoiceProfile
+from hacall.store import Store
+from tests.fake_ha import TOKEN, FakeHA
+from tests.fake_push import FakePusher
+from tests.test_bot import FakeRealtimeLLM
+
+CODE = "12345678"
+
+
+@pytest.fixture
+def ha_server():
+    # Own loop thread: the app under TestClient runs on another loop and must reach the server.
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    fake = FakeHA()
+    asyncio.run_coroutine_threadsafe(fake.start(), loop).result(5)
+    yield fake
+    asyncio.run_coroutine_threadsafe(fake.stop(), loop).result(5)
+    loop.call_soon_threadsafe(loop.stop)
+    t.join(5)
+    loop.close()
+
+
+@pytest.fixture(autouse=True)
+def _reset_pair_limiter():
+    auth._failures.clear()
+    yield
+    auth._failures.clear()
+
+
+@pytest.fixture
+def env(tmp_path, ha_server):
+    env = SimpleNamespace(script=None, pusher=FakePusher(), ha=ha_server, deps=None)
+
+    async def factory():
+        settings = Settings(public_url="https://x", pairing_code=CODE, openai_api_key="sk-test",
+                            voice_profiles=[VoiceProfile(name="std", type="openai_realtime"),
+                                            VoiceProfile(name="alt", type="openai_realtime", voice="cedar")],
+                            default_voice_profile="std", ha_url=ha_server.url, ha_token=TOKEN,
+                            data_dir=tmp_path)
+        store = await Store.open(tmp_path / "hacall.db")
+        env.deps = Deps(settings=settings, store=store, ha=HAClient(ha_server.url, TOKEN),
+                        pusher=env.pusher,
+                        llm_factory=lambda profile, s, prompt: FakeRealtimeLLM(env.script))
+        return env.deps
+
+    env.factory = factory
+    return env
+
+
+def client(env, timeout=60.0):
+    return TestClient(create_app(env.factory, no_answer_timeout=timeout))
+
+
+def pair(c, fcm="fcm-1"):
+    r = c.post("/api/pair", json={"code": CODE, "device_name": "Pixel"})
+    assert r.status_code == 200
+    h = {"Authorization": f"Bearer {r.json()['device_key']}"}
+    if fcm:
+        assert c.put("/api/device/fcm-token", json={"token": fcm}, headers=h).status_code == 204
+    return h
+
+
+def start(c, h, env, **body):
+    r = c.post("/api/calls/test", json=body, headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()["call_id"], env.pusher.sent[-1][1]["call_token"]
+
+
+def wait_until(pred, what=""):
+    deadline = time.monotonic() + 5
+    while not (v := pred()):
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.02)
+    return v
+
+
+def get_call(c, h, call_id):
+    return c.get(f"/api/calls/{call_id}", headers=h).json()
+
+
+def wait_status(c, h, call_id, status):
+    return wait_until(lambda: (r := get_call(c, h, call_id))["status"] == status and r, status)
+
+
+def read_until_close(ws):
+    """Text messages until the server closes; returns (messages, close code)."""
+    msgs = []
+    while (m := ws.receive())["type"] != "websocket.close":
+        if m.get("text"):
+            msgs.append(json.loads(m["text"]))
+    return msgs, m.get("code")
+
+
+async def goodbye(llm):
+    await llm.say("Ciao Dario")
+    await llm.user_turn()
+    await llm.audio_item("i1")
+    await llm.transcript("i1", "ciao a te")
+    await llm.call("end_call")
+
+
+def ended_events(env):
+    return [e["event_data"] for e in env.ha.events if e["event_type"] == "ha_voice_call_ended"]
+
+
+# --- tests -------------------------------------------------------------------
+
+def test_pair_and_auth_required(env):
+    with client(env) as c:
+        assert c.post("/api/pair", json={"code": "nope", "device_name": "x"}).status_code == 401
+        assert c.get("/api/calls").status_code == 401
+        assert c.get("/api/calls", headers={"Authorization": "Bearer bad"}).status_code == 401
+        h = pair(c)
+        assert c.get("/api/calls", headers=h).json() == []
+        for _ in range(5):
+            c.post("/api/pair", json={"code": "nope", "device_name": "x"})
+        r = c.post("/api/pair", json={"code": CODE, "device_name": "x"})
+        assert r.status_code == 429 and r.json() == {"detail": "too_many_attempts"}
+
+
+def test_health_and_device_endpoints(env):
+    with client(env) as c:
+        assert c.get("/health").json() == {"ok": True, "ha_connected": True}
+        h = pair(c)
+        assert c.get("/api/voice-profiles", headers=h).json() == {
+            "profiles": [{"name": "std", "type": "openai_realtime", "model": "gpt-realtime", "voice": "marin"},
+                         {"name": "alt", "type": "openai_realtime", "model": "gpt-realtime", "voice": "cedar"}],
+            "default": "std"}
+        persona = {"id": "p1", "name": "Ufficiale", "ai_name": "Jarvis", "tone": "formale",
+                   "voice_profile": "alt", "is_default": True}
+        assert c.put("/api/personas", json=[persona], headers=h).status_code == 204
+        assert c.put("/api/personas", json=[persona, {**persona, "id": "p2"}], headers=h).status_code == 400
+
+
+def test_test_call_sends_push_with_payload_keys(env):
+    with client(env) as c:
+        h = pair(c)
+        persona = {"id": "p1", "name": "U", "ai_name": "Jarvis", "tone": "formale",
+                   "voice_profile": "alt", "is_default": True}
+        c.put("/api/personas", json=[persona], headers=h)
+        call_id, _ = start(c, h, env, persona_id="p1")
+        tokens, payload = env.pusher.sent[-1]
+        assert tokens == ["fcm-1"]
+        assert set(payload) == {"type", "call_id", "call_token", "title", "persona_id", "level", "ts"}
+        assert all(isinstance(v, str) for v in payload.values())
+        assert payload["type"] == "incoming_call" and payload["call_id"] == call_id
+        assert payload["title"] == "Chiamata di prova" and payload["persona_id"] == "p1"
+        call = get_call(c, h, call_id)
+        assert call["status"] == "ringing" and call["voice_profile"] == "alt" and call["persona_id"] == "p1"
+        assert "call_token_hash" not in call
+
+
+def test_invalid_fcm_tokens_are_dropped(env):
+    env.pusher.invalid = ["fcm-1"]
+    with client(env) as c:
+        h = pair(c)
+        call_id, _ = start(c, h, env)
+        c.post(f"/api/calls/{call_id}/decline", json={"reason": "rejected"}, headers=h)
+        assert c.post("/api/calls/test", json={}, headers=h).json() == {"detail": "no_device"}
+
+
+def test_no_device_409(env):
+    with client(env) as c:
+        h = pair(c, fcm=None)
+        r = c.post("/api/calls/test", json={}, headers=h)
+        assert r.status_code == 409 and r.json() == {"detail": "no_device"}
+
+
+def test_busy_409(env):
+    with client(env) as c:
+        h = pair(c)
+        start(c, h, env)
+        r = c.post("/api/calls/test", json={}, headers=h)
+        assert r.status_code == 409 and r.json() == {"detail": "busy"}
+
+
+def test_push_unavailable_503(env):
+    env.pusher = None
+    with client(env) as c:
+        h = pair(c)
+        r = c.post("/api/calls/test", json={}, headers=h)
+        assert r.status_code == 503 and r.json() == {"detail": "push_unavailable"}
+
+
+def test_ws_rejects_reused_token(env):
+    env.script = goodbye
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            read_until_close(ws)
+            wait_status(c, h, call_id, "completed")
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            assert read_until_close(ws) == ([], 4401)
+
+
+def test_ws_rejects_token_of_other_call(env):
+    with client(env) as c:
+        h = pair(c)
+        first, first_token = start(c, h, env)
+        assert c.post(f"/api/calls/{first}/decline", json={"reason": "rejected"}, headers=h).status_code == 204
+        second, _ = start(c, h, env)
+        with c.websocket_connect(f"/ws/call/{second}?token={first_token}") as ws:
+            assert read_until_close(ws) == ([], 4401)
+        assert get_call(c, h, second)["status"] == "ringing"
+
+
+def test_ws_not_ringing_4409(env):
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        c.post(f"/api/calls/{call_id}/decline", json={"reason": "no_answer"}, headers=h)
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            assert read_until_close(ws) == ([], 4409)
+
+
+def test_ws_drop_marks_call_dropped(env):
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            assert get_call(c, h, call_id)["status"] == "active"
+            ws.close()
+            call = wait_status(c, h, call_id, "dropped")
+        assert call["end_reason"] == "dropped" and call["answered_at"] and call["ended_at"]
+        start(c, h, env)  # the slot is free again
+
+
+def test_no_answer_after_timeout(env):
+    with client(env, timeout=0.1) as c:
+        h = pair(c)
+        call_id, _ = start(c, h, env)
+        call = wait_status(c, h, call_id, "no_answer")
+        assert call["end_reason"] == "no_answer"
+        ev = wait_until(lambda: ended_events(env), "ha event")
+        assert ev[0]["call_id"] == call_id and ev[0]["status"] == "no_answer"
+        start(c, h, env)
+
+
+def test_call_end_fires_ha_event(env):
+    env.script = goodbye
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            read_until_close(ws)
+            ev = wait_until(lambda: ended_events(env), "ha event")
+        assert ev == [{"call_id": call_id, "title": "Chiamata di prova", "status": "completed",
+                       "summary": "assistant: Ciao Dario\nuser: ciao a te"}]
+
+
+def test_hangup_frame_reaches_app_before_close(env):
+    env.script = goodbye
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            msgs, _ = read_until_close(ws)
+            wait_status(c, h, call_id, "completed")
+        assert msgs[0]["type"] == "ready"
+        assert msgs[-1] == {"type": "hangup", "reason": "completed"}
+
+
+def test_history_contains_transcript(env):
+    env.script = goodbye
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            read_until_close(ws)
+            wait_status(c, h, call_id, "completed")
+        listed = c.get("/api/calls?limit=10&offset=0", headers=h).json()
+        assert [x["call_id"] for x in listed] == [call_id]
+        assert c.get("/api/calls?limit=10&offset=1", headers=h).json() == []
+        call = get_call(c, h, call_id)
+        assert call["end_reason"] == "completed"
+        assert [(t["role"], t["text"]) for t in call["transcript"]] == [
+            ("assistant", "Ciao Dario"), ("user", "ciao a te")]
+        assert call["actions"] == []
+        assert c.get("/api/calls/nope", headers=h).status_code == 404
+
+
+def test_decline_rejected(env):
+    with client(env) as c:
+        h = pair(c)
+        call_id, _ = start(c, h, env)
+        assert c.post(f"/api/calls/{call_id}/decline", json={"reason": "rejected"}, headers=h).status_code == 204
+        call = get_call(c, h, call_id)
+        assert (call["status"], call["end_reason"]) == ("rejected", "rejected") and call["ended_at"]
+        ev = wait_until(lambda: ended_events(env), "ha event")
+        assert ev[0]["status"] == "rejected"
+        start(c, h, env)  # slot freed
+
+
+def test_decline_not_ringing_409(env):
+    with client(env) as c:
+        h = pair(c)
+        call_id, _ = start(c, h, env)
+        c.post(f"/api/calls/{call_id}/decline", json={"reason": "rejected"}, headers=h)
+        r = c.post(f"/api/calls/{call_id}/decline", json={"reason": "no_answer"}, headers=h)
+        assert r.status_code == 409
+        assert c.post("/api/calls/nope/decline", json={"reason": "rejected"}, headers=h).status_code == 409
+        assert c.post(f"/api/calls/{call_id}/decline", json={"reason": "bogus"}, headers=h).status_code == 422
+
+
+def test_startup_fails_stale_calls(env):
+    with client(env) as c:
+        h = pair(c)
+        call_id, _ = start(c, h, env)
+    with client(env) as c:
+        call = get_call(c, h, call_id)
+        assert (call["status"], call["end_reason"]) == ("failed", "restart")
+        start(c, h, env)

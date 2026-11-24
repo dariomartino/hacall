@@ -182,6 +182,10 @@ class Store:
         r = await self._one("SELECT * FROM calls WHERE call_id = ?", call_id)
         return _call(r) if r else None
 
+    async def calls_with_status(self, *statuses: str) -> list[CallRecord]:
+        marks = ", ".join("?" * len(statuses))
+        return [_call(r) for r in await self._all(f"SELECT * FROM calls WHERE status IN ({marks})", *statuses)]
+
     async def list_calls(self, limit: int, offset: int) -> list[CallRecord]:
         rows = await self._all("SELECT * FROM calls ORDER BY created_at DESC LIMIT ? OFFSET ?", limit, offset)
         return [_call(r) for r in rows]
