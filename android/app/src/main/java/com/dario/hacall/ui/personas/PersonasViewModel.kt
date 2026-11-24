@@ -7,6 +7,7 @@ import com.dario.hacall.HACallApp
 import com.dario.hacall.data.persona.PersonaEntity
 import com.dario.hacall.data.persona.PersonaRepository
 import com.dario.hacall.data.persona.PersonaValidationException
+import com.dario.hacall.data.persona.TEMP_IMAGE_SUFFIX
 import com.dario.hacall.data.persona.savePersonaImage
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.BackendApi
@@ -38,7 +39,7 @@ class PersonasViewModel(
     /** (content uri, persona id) -> saved file path. */
     private val imageSaver: suspend (String, String) -> String = { uri, id ->
         val ctx = HACallApp.instance
-        val f = File(File(ctx.filesDir, "personas"), "$id.jpg")
+        val f = File(File(ctx.filesDir, "personas"), "$id$TEMP_IMAGE_SUFFIX")
         savePersonaImage(ctx, Uri.parse(uri), f)
         f.absolutePath
     },

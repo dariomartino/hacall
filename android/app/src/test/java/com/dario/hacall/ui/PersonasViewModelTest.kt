@@ -11,6 +11,7 @@ import com.dario.hacall.ui.personas.PersonasViewModel
 import com.google.common.truth.Truth.assertThat
 import io.mockk.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -29,7 +30,7 @@ class FakePersonaDao : PersonaDao {
     override suspend fun getAll() = rows.value
     override suspend fun getById(id: String) = rows.value.firstOrNull { it.id == id }
     override suspend fun getDefault() = rows.value.firstOrNull { it.isDefault }
-    override suspend fun count() = rows.value.size
+    override suspend fun count(): Int { kotlinx.coroutines.yield(); return rows.value.size }
     override suspend fun upsert(persona: PersonaEntity) {
         rows.value = rows.value.filter { it.id != persona.id } + persona
     }
@@ -132,5 +133,28 @@ class PersonasViewModelTest {
         assertThat(dao.rows.value).hasSize(1)
         vm.save(p("a")); vm.delete("a")
         assertThat(dao.rows.value.map { it.id }).doesNotContain("a")
+    }
+
+    @Test fun parallelForCallAndInitCreateOneDefault() = runBlocking(Dispatchers.Default) {
+        val jobs = (1..30).map { async { repo.forCall(null); repo.ensureDefault() } }
+        jobs.forEach { it.await() }
+        assertThat(dao.rows.value).hasSize(1)
+        assertThat(dao.rows.value.count { it.isDefault }).isEqualTo(1)
+    }
+
+    @Test fun forCallRepairsTwoDefaults() = runBlocking {
+        dao.rows.value = listOf(p("a", default = true), p("b", default = true))
+        val r = repo.forCall("nope")
+        assertThat(dao.rows.value.count { it.isDefault }).isEqualTo(1)
+        assertThat(dao.rows.value.first { it.isDefault }.id).isEqualTo(r.id)
+    }
+
+    @Test fun savePromotesTempImageOntoFinalFile() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("pers").toFile()
+        val tmp = java.io.File(dir, "a.tmp.jpg").apply { writeText("x") }
+        repo.save(p("a").copy(imagePath = tmp.absolutePath))
+        assertThat(tmp.exists()).isFalse()
+        assertThat(dao.rows.value.first { it.id == "a" }.imagePath).isEqualTo(java.io.File(dir, "a.jpg").absolutePath)
+        assertThat(java.io.File(dir, "a.jpg").exists()).isTrue()
     }
 }

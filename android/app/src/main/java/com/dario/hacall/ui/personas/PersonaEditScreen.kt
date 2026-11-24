@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dario.hacall.data.persona.MAX_NAME_LEN
 import com.dario.hacall.data.persona.PersonaEntity
+import com.dario.hacall.data.persona.TEMP_IMAGE_SUFFIX
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -34,6 +35,12 @@ fun PersonaEditScreen(viewModel: PersonasViewModel, personaId: String?, onBack: 
     val newId = remember { UUID.randomUUID().toString() }
     var draft by remember(existing?.id) {
         mutableStateOf(existing ?: PersonaEntity(newId, "", "", "informale"))
+    }
+    var defaultToggled by remember(existing?.id) { mutableStateOf(false) }
+    // Discard an unsaved temp photo when leaving (cancel, or new persona never saved).
+    val latest by rememberUpdatedState(draft)
+    DisposableEffect(Unit) {
+        onDispose { latest.imagePath?.takeIf { it.endsWith(TEMP_IMAGE_SUFFIX) }?.let { java.io.File(it).delete() } }
     }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.message) {
@@ -99,9 +106,9 @@ fun PersonaEditScreen(viewModel: PersonasViewModel, personaId: String?, onBack: 
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Persona predefinita", Modifier.weight(1f))
-                Switch(draft.isDefault, { draft = draft.copy(isDefault = it) }, enabled = existing?.isDefault != true)
+                Switch(draft.isDefault, { draft = draft.copy(isDefault = it); defaultToggled = true }, enabled = existing?.isDefault != true)
             }
-            Button(onClick = { viewModel.save(draft) { onBack() } }, modifier = Modifier.fillMaxWidth()) { Text("Salva") }
+            Button(onClick = { viewModel.save(draft.copy(isDefault = defaultToggled && draft.isDefault)) { onBack() } }, modifier = Modifier.fillMaxWidth()) { Text("Salva") }
             if (existing != null && !existing.isDefault) {
                 OutlinedButton(onClick = { viewModel.delete(existing.id); onBack() }, modifier = Modifier.fillMaxWidth()) {
                     Text("Elimina")

@@ -33,8 +33,13 @@ suspend fun savePersonaImage(context: Context, uri: Uri, out: File) = withContex
     val r = computeCenterCropRect(src.width, src.height)
     val square = Bitmap.createBitmap(src, r.left, r.top, r.size, r.size)
     val scaled = Bitmap.createScaledBitmap(square, PERSONA_IMAGE_SIZE, PERSONA_IMAGE_SIZE, true)
-    out.parentFile?.mkdirs()
-    out.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+    try {
+        out.parentFile?.mkdirs()
+        out.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+    } finally {
+        // createBitmap/createScaledBitmap may return the same instance: recycle each once.
+        listOf(src, square, scaled).distinct().forEach { it.recycle() }
+    }
 }
 
 private fun decode(context: Context, uri: Uri): Bitmap {

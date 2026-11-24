@@ -11,6 +11,11 @@ data class PersonaEntity(
     /** "informale" | "formale" */
     val tone: String = "informale",
     val voiceProfile: String? = null,
+    /**
+     * App-private file (filesDir/personas): other processes, including the notification
+     * shade, cannot read it. Build notification icons in-process with
+     * Icon/IconCompat.createWithBitmap, never from this path or a URI.
+     */
     val imagePath: String? = null,
     val ringtoneUri: String? = null,
     val urgentRingtoneUri: String? = null,
