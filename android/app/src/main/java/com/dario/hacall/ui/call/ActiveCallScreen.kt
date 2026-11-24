@@ -528,11 +528,3 @@ fun TranscriptBubble(line: CallLine, isFinal: Boolean) {
         }
     }
 }
-
-// shortcut: kept only for the old Room-backed history screen, delete with it in Task A6.
-@Composable
-fun TranscriptBubble(message: com.dario.hacall.network.models.TranscriptionMessage) =
-    TranscriptBubble(
-        CallLine(if (message.sender.lowercase() == "user") CallLine.Role.USER else CallLine.Role.ASSISTANT, message.text),
-        message.isFinal
-    )

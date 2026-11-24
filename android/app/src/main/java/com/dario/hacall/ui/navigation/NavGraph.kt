@@ -13,16 +13,14 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
-import com.dario.hacall.ui.actions.ActionsScreen
 import com.dario.hacall.ui.call.ActiveCallScreen
+import com.dario.hacall.ui.history.CallDetailScreen
 import com.dario.hacall.ui.history.CallHistoryScreen
 import com.dario.hacall.ui.home.HomeScreen
 import com.dario.hacall.ui.personas.PersonaEditScreen
 import com.dario.hacall.ui.personas.PersonasScreen
 import com.dario.hacall.ui.personas.PersonasViewModel
 import com.dario.hacall.ui.settings.SettingsScreen
-import com.dario.hacall.ui.triggers.TriggerListScreen
-import com.dario.hacall.ui.triggers.TriggerWizardScreen
 
 @Composable
 fun NavGraph(
@@ -79,38 +77,22 @@ fun NavGraph(
             startDestination = Screen.Home.route,
             modifier = Modifier.padding(paddingValues)
         ) {
-            // 1. Home Screen
             composable(Screen.Home.route) {
                 HomeScreen(
-                    onNavigateToCall = { callId ->
-                        navController.navigate(Screen.ActiveCall.createRoute(callId, isIncoming = false))
-                    },
-                    onNavigateToTriggers = {
-                        navController.navigate(Screen.Triggers.route)
-                    },
-                    onNavigateToHistory = {
-                        navController.navigate(Screen.History.route)
-                    }
+                    onOpenCall = { navController.navigate(Screen.CallDetail.createRoute(it)) },
+                    onNavigateToPersonas = { navController.navigate(Screen.Personas.route) },
+                    onNavigateToSettings = { navController.navigate(Screen.Settings.route) }
                 )
             }
 
-            // 2. Triggers Screen
-            composable(Screen.Triggers.route) {
-                TriggerListScreen(
-                    onNavigateToWizard = { triggerId ->
-                        navController.navigate(Screen.TriggerWizard.createRoute(triggerId))
-                    }
-                )
-            }
-
-            // 3. Actions Screen
-            composable(Screen.Actions.route) {
-                ActionsScreen()
-            }
-
-            // 4. History Screen
             composable(Screen.History.route) {
-                CallHistoryScreen()
+                CallHistoryScreen(onOpenCall = { navController.navigate(Screen.CallDetail.createRoute(it)) })
+            }
+            composable(
+                route = Screen.CallDetail.route,
+                arguments = listOf(navArgument("callId") { type = NavType.StringType })
+            ) { entry ->
+                CallDetailScreen(entry.arguments?.getString("callId") ?: "", onBack = { navController.popBackStack() })
             }
 
             // 5. Settings Screen
@@ -152,27 +134,6 @@ fun NavGraph(
                     callId = callId,
                     isIncoming = isIncoming,
                     onCallEnded = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-
-            // 7. Trigger Wizard Screen
-            composable(
-                route = Screen.TriggerWizard.route,
-                arguments = listOf(
-                    navArgument("triggerId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    }
-                )
-            ) { backStackEntry ->
-                val triggerId = backStackEntry.arguments?.getString("triggerId")
-
-                TriggerWizardScreen(
-                    triggerId = triggerId,
-                    onNavigateBack = {
                         navController.popBackStack()
                     }
                 )

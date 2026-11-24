@@ -169,12 +169,4 @@ object HACallConnectionManager {
         CallNotificationManager.getInstance(context).cancelActiveCallForeground()
         notifyCallDisconnected(callId)
     }
-
-    fun answerActiveCall() {
-        _activeConnection.value?.onAnswer()
-    }
-
-    fun rejectActiveCall() {
-        _activeConnection.value?.onReject()
-    }
 }

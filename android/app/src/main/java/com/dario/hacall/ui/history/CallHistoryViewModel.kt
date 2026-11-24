@@ -3,98 +3,110 @@ package com.dario.hacall.ui.history
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dario.hacall.HACallApp
-import com.dario.hacall.data.local.dao.CallHistoryDao
-import com.dario.hacall.data.local.entity.CallRecordEntity
+import com.dario.hacall.data.preferences.UserPreferences
+import com.dario.hacall.network.BackendApi
+import com.dario.hacall.network.CallDetailDto
+import com.dario.hacall.network.CallDto
+import com.dario.hacall.network.backendErrorMessage
+import com.dario.hacall.network.sharedHttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-data class CallHistoryUiState(
-    val calls: List<CallRecordEntity> = emptyList(),
-    val filteredCalls: List<CallRecordEntity> = emptyList(),
-    val statusFilter: String? = null,
-    val expandedCallIds: Set<String> = emptySet(),
-    val feedbackMessage: String? = null,
-    val isLoading: Boolean = false,
-    val errorMessage: String? = null
-)
+private const val PAGE = 50
 
-sealed interface CallHistoryUiEvent {
-    data class StatusFilterSelected(val status: String?) : CallHistoryUiEvent
-    data class ToggleCardExpanded(val callId: String) : CallHistoryUiEvent
-    data class DeleteCallRecord(val callId: String) : CallHistoryUiEvent
-    object ClearAllHistory : CallHistoryUiEvent
-    object ClearFeedbackMessage : CallHistoryUiEvent
+fun statusLabel(status: String) = when (status) {
+    "completed" -> "Completata"
+    "no_answer" -> "Senza risposta"
+    "rejected" -> "Rifiutata"
+    "dropped" -> "Interrotta"
+    "failed" -> "Fallita"
+    "ringing", "active" -> "In corso"
+    else -> status
 }
 
+private typealias ApiFactory = (String, String?) -> BackendApi
+
+private val defaultFactory: ApiFactory = { url, key -> BackendApi(url, key, sharedHttpClient) }
+
+private suspend fun UserPreferences.api(factory: ApiFactory, io: CoroutineDispatcher): BackendApi {
+    val url = userSettingsFlow.first().backendUrl
+    return factory(url, withContext(io) { deviceKey })
+}
+
+data class HistoryUiState(
+    val calls: List<CallDto> = emptyList(),
+    val loading: Boolean = false,
+    val endReached: Boolean = false,
+    val error: String? = null
+)
+
 class CallHistoryViewModel(
-    private val callHistoryDao: CallHistoryDao = HACallApp.database.callHistoryDao()
+    private val prefs: UserPreferences = HACallApp.userPreferences,
+    private val apiFactory: ApiFactory = defaultFactory,
+    private val io: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
-    private val _statusFilter = MutableStateFlow<String?>(null)
-    private val _expandedCallIds = MutableStateFlow<Set<String>>(emptySet())
-    private val _feedbackMessage = MutableStateFlow<String?>(null)
-    private val _errorMessage = MutableStateFlow<String?>(null)
+    private val _uiState = MutableStateFlow(HistoryUiState())
+    val uiState: StateFlow<HistoryUiState> = _uiState.asStateFlow()
 
-    val uiState: StateFlow<CallHistoryUiState> = combine(
-        callHistoryDao.getAllCalls(),
-        _statusFilter,
-        _expandedCallIds,
-        _feedbackMessage,
-        _errorMessage
-    ) { calls, filter, expanded, feedback, error ->
-        val filtered = calls.filter { call ->
-            filter == null || call.status.equals(filter, ignoreCase = true)
-        }
+    init { refresh() }
 
-        CallHistoryUiState(
-            calls = calls,
-            filteredCalls = filtered,
-            statusFilter = filter,
-            expandedCallIds = expanded,
-            feedbackMessage = feedback,
-            errorMessage = error
-        )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = CallHistoryUiState()
-    )
-
-    fun onEvent(event: CallHistoryUiEvent) {
-        when (event) {
-            is CallHistoryUiEvent.StatusFilterSelected -> _statusFilter.value = event.status
-            is CallHistoryUiEvent.ToggleCardExpanded -> toggleExpanded(event.callId)
-            is CallHistoryUiEvent.DeleteCallRecord -> deleteCall(event.callId)
-            is CallHistoryUiEvent.ClearAllHistory -> clearAllHistory()
-            is CallHistoryUiEvent.ClearFeedbackMessage -> _feedbackMessage.value = null
-        }
+    fun refresh() {
+        _uiState.update { HistoryUiState() }
+        loadMore()
     }
 
-    private fun toggleExpanded(callId: String) {
-        _expandedCallIds.update { set ->
-            if (set.contains(callId)) set - callId else set + callId
-        }
-    }
-
-    private fun deleteCall(callId: String) {
+    fun loadMore() {
+        val s = _uiState.value
+        if (s.loading || s.endReached) return
+        _uiState.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            callHistoryDao.deleteCall(callId)
-            _expandedCallIds.update { it - callId }
-            _feedbackMessage.value = "Chiamata rimossa dallo storico"
+            try {
+                val page = prefs.api(apiFactory, io).calls(PAGE, s.calls.size)
+                _uiState.update { it.copy(calls = it.calls + page, endReached = page.size < PAGE) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update { it.copy(error = backendErrorMessage(e)) }
+            } finally {
+                _uiState.update { it.copy(loading = false) }
+            }
         }
     }
+}
 
-    private fun clearAllHistory() {
+data class DetailUiState(
+    val detail: CallDetailDto? = null,
+    val loading: Boolean = false,
+    val error: String? = null
+)
+
+class CallDetailViewModel(
+    private val prefs: UserPreferences = HACallApp.userPreferences,
+    private val apiFactory: ApiFactory = defaultFactory,
+    private val io: CoroutineDispatcher = Dispatchers.IO
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(DetailUiState())
+    val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
+
+    fun load(id: String) {
+        _uiState.update { DetailUiState(loading = true) }
         viewModelScope.launch {
-            callHistoryDao.clearHistory()
-            _expandedCallIds.value = emptySet()
-            _feedbackMessage.value = "Cronologia chiamate cancellata"
+            try {
+                val d = prefs.api(apiFactory, io).call(id)
+                _uiState.update { DetailUiState(detail = d) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update { DetailUiState(error = backendErrorMessage(e)) }
+            }
         }
     }
 }

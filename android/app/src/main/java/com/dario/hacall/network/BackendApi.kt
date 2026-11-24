@@ -77,6 +77,7 @@ data class CallDetailDto(
     val actions: List<ActionDto> = emptyList()
 )
 
+@Serializable private data class HealthResp(@SerialName("ha_connected") val haConnected: Boolean = false)
 @Serializable private data class PairReq(val code: String, @SerialName("device_name") val deviceName: String)
 @Serializable private data class PairResp(@SerialName("device_key") val deviceKey: String)
 @Serializable private data class TokenReq(val token: String)
@@ -117,6 +118,9 @@ class BackendApi(
             (json.parseToJsonElement(body) as JsonObject)["detail"]?.jsonPrimitive?.contentOrNull
         }.getOrNull() ?: fallback.ifBlank { "error" }
 
+    /** GET /health needs no auth; true when the backend is connected to Home Assistant. */
+    suspend fun health(): Boolean = json.decodeFromString<HealthResp>(execute("GET", "/health")).haConnected
+
     suspend fun pair(code: String, deviceName: String): String =
         json.decodeFromString<PairResp>(
             execute("POST", "/api/pair", json.encodeToString(PairReq(code, deviceName)))
@@ -147,4 +151,17 @@ class BackendApi(
 
     suspend fun call(id: String): CallDetailDto =
         json.decodeFromString(execute("GET", "/api/calls/$id"))
+}
+
+/** One client (and connection pool) for the screens' REST calls. */
+internal val sharedHttpClient by lazy { OkHttpClient() }
+
+fun backendErrorMessage(e: Throwable): String = when {
+    e is java.io.IOException -> "Backend non raggiungibile"
+    e is BackendException && e.code == 401 -> "Dispositivo non autorizzato, associa di nuovo"
+    e is BackendException && e.code == 409 && e.detail == "busy" -> "Una chiamata è già in corso"
+    e is BackendException && e.code == 409 && e.detail == "no_device" -> "Nessun dispositivo registrato per le notifiche"
+    e is BackendException && e.code == 503 -> "Notifiche push non disponibili sul server"
+    e is BackendException -> "Errore del backend (${e.code})"
+    else -> "Errore imprevisto"
 }

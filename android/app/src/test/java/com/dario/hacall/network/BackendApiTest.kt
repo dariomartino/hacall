@@ -107,4 +107,13 @@ class BackendApiTest {
         assertThat(req.path).isEqualTo("/api/calls/c1/decline")
         assertThat(req.body.readUtf8()).isEqualTo("""{"reason":"rejected"}""")
     }
+
+    @Test
+    fun healthReadsHaConnectedWithoutAuth() = runTest {
+        server.enqueue(MockResponse().setBody("""{"ok":true,"ha_connected":true}"""))
+        assertThat(api(null).health()).isTrue()
+        val req = server.takeRequest()
+        assertThat(req.path).isEqualTo("/health")
+        assertThat(req.getHeader("Authorization")).isNull()
+    }
 }

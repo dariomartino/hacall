@@ -1,10 +1,8 @@
 package com.dario.hacall.ui.navigation
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -19,20 +17,6 @@ sealed class Screen(
         route = "home",
         title = "Home",
         icon = Icons.Default.Home,
-        isTopLevel = true
-    )
-
-    object Triggers : Screen(
-        route = "triggers",
-        title = "Trigger",
-        icon = Icons.Default.NotificationsActive,
-        isTopLevel = true
-    )
-
-    object Actions : Screen(
-        route = "actions",
-        title = "Azioni",
-        icon = Icons.Default.Bolt,
         isTopLevel = true
     )
 
@@ -61,18 +45,8 @@ sealed class Screen(
         }
     }
 
-    object TriggerWizard : Screen(
-        route = "trigger_wizard?triggerId={triggerId}",
-        title = "Wizard Trigger",
-        isTopLevel = false
-    ) {
-        fun createRoute(triggerId: String? = null): String {
-            return if (!triggerId.isNullOrEmpty()) {
-                "trigger_wizard?triggerId=$triggerId"
-            } else {
-                "trigger_wizard"
-            }
-        }
+    object CallDetail : Screen(route = "history/{callId}", title = "Dettaglio") {
+        fun createRoute(callId: String) = "history/$callId"
     }
 
     object Personas : Screen(route = "personas", title = "Persone")
@@ -82,6 +56,6 @@ sealed class Screen(
     }
 
     companion object {
-        val topLevelScreens = listOf(Home, Triggers, Actions, History, Settings)
+        val topLevelScreens = listOf(Home, History, Settings)
     }
 }
