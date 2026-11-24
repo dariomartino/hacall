@@ -17,6 +17,9 @@ import com.dario.hacall.ui.actions.ActionsScreen
 import com.dario.hacall.ui.call.ActiveCallScreen
 import com.dario.hacall.ui.history.CallHistoryScreen
 import com.dario.hacall.ui.home.HomeScreen
+import com.dario.hacall.ui.personas.PersonaEditScreen
+import com.dario.hacall.ui.personas.PersonasScreen
+import com.dario.hacall.ui.personas.PersonasViewModel
 import com.dario.hacall.ui.settings.SettingsScreen
 import com.dario.hacall.ui.triggers.TriggerListScreen
 import com.dario.hacall.ui.triggers.TriggerWizardScreen
@@ -32,6 +35,9 @@ fun NavGraph(
     val isTopLevelRoute = Screen.topLevelScreens.any { screen ->
         currentRoute == screen.route
     }
+
+    // Shared by list and editor so the editor sees the loaded rows.
+    val personasVm: PersonasViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 
     Scaffold(
         bottomBar = {
@@ -109,7 +115,21 @@ fun NavGraph(
 
             // 5. Settings Screen
             composable(Screen.Settings.route) {
-                SettingsScreen()
+                SettingsScreen(onNavigateToPersonas = { navController.navigate(Screen.Personas.route) })
+            }
+
+            composable(Screen.Personas.route) {
+                PersonasScreen(
+                    viewModel = personasVm,
+                    onBack = { navController.popBackStack() },
+                    onEdit = { navController.navigate(Screen.PersonaEdit.createRoute(it)) }
+                )
+            }
+            composable(
+                route = Screen.PersonaEdit.route,
+                arguments = listOf(navArgument("personaId") { type = NavType.StringType; nullable = true; defaultValue = null })
+            ) { entry ->
+                PersonaEditScreen(personasVm, entry.arguments?.getString("personaId")) { navController.popBackStack() }
             }
 
             // 6. Active Call Screen

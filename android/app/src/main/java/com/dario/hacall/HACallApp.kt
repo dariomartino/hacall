@@ -2,6 +2,7 @@ package com.dario.hacall
 
 import android.app.Application
 import com.dario.hacall.data.local.AppDatabase
+import com.dario.hacall.data.persona.PersonaRepository
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.service.CallNotificationManager
 import com.dario.hacall.service.HACallConnectionService
@@ -15,6 +16,8 @@ class HACallApp : Application() {
             private set
         lateinit var userPreferences: UserPreferences
             private set
+        lateinit var personaRepository: PersonaRepository
+            private set
     }
 
     override fun onCreate() {
@@ -22,6 +25,7 @@ class HACallApp : Application() {
         instance = this
         database = AppDatabase.getInstance(this)
         userPreferences = UserPreferences(this)
+        personaRepository = PersonaRepository(database.personaDao())
 
         CallNotificationManager.getInstance(this).createNotificationChannels()
         try {

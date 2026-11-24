@@ -48,7 +48,8 @@ class SettingsViewModel(
     private val apiFactory: (String, String?) -> BackendApi = { url, key -> BackendApi(url, key, sharedClient) },
     private val fcmToken: suspend () -> String? = ::fetchFcmToken,
     private val deviceName: String = Build.MODEL ?: "Android",
-    private val io: CoroutineDispatcher = Dispatchers.IO
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val syncPersonas: suspend (BackendApi) -> Unit = { it.putPersonas(HACallApp.personaRepository.toDtos()) }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -129,6 +130,12 @@ class SettingsViewModel(
                     fcmToken()?.let { apiFactory(url, key).putFcmToken(it) }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                }
+                try {
+                    syncPersonas(apiFactory(url, key))
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    _uiState.update { it.copy(feedbackMessage = "Sincronizzazione persone non riuscita") }
                 }
                 loadVoiceProfiles()
             } catch (e: Exception) {

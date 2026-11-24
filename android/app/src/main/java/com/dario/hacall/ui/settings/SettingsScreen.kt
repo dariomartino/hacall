@@ -14,7 +14,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    viewModel: SettingsViewModel = viewModel()
+    viewModel: SettingsViewModel = viewModel(),
+    onNavigateToPersonas: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -38,6 +39,9 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item { BackendCard(uiState, viewModel::onEvent) }
+            item {
+                OutlinedButton(onClick = onNavigateToPersonas, modifier = Modifier.fillMaxWidth()) { Text("Persone chiamante") }
+            }
             if (uiState.paired) {
                 item { VoiceCard(uiState, viewModel::onEvent) }
             }
