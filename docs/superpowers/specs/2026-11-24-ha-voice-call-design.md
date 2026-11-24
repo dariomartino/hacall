@@ -122,9 +122,19 @@ Le regole sono **automazioni HA** con etichetta `ha_voice_call`, la cui azione �
     context: "La lavatrice ha finito e Dario non è in casa."
     level: normale            # info | normale | urgente
     entities: [sensor.lavatrice_power]
-    allowed_actions: []       # servizi che l'AI può proporre, es. climate.turn_off su climate.x
+    allowed_actions:          # chiamate complete, non semplici permessi
+      - service: climate.turn_off
+        entity_id: climate.gree_ac_sala_sala
+        data: {}
+        auto_ok: true         # eseguibile con "Gestisci tu" senza chiamata (solo se non critica)
+    resolved_when:            # opzionale: se TUTTE vere, l'escalation si annulla
+      - entity_id: person.dario
+        state: home
     voice_profile: null       # opzionale
 ```
+
+- `allowed_actions`: ogni voce è una chiamata completa (servizio + entità + dati). Durante la chiamata l'AI può proporre solo queste, più l'allowlist globale; i parametri variabili (es. `temperature`) sono ammessi solo se la voce dichiara `data_schema` con i campi liberi.
+- `resolved_when`: se manca, la regola non si annulla da sola (scelta conservativa: niente annullamenti sbagliati). Il generatore di regole da testo lo compila quando la condizione è chiaramente reversibile.
 
 Il backend ascolta `ha_voice_call_request` via WS: nessun webhook, nessun segreto in HA. Dario può scriverle a mano in HA.
 
@@ -158,10 +168,16 @@ Livelli per ogni `CallRequest`:
 | `urgente` | chiamata subito (+ notifica) |
 
 - Chiamata non risposta → un nuovo tentativo dopo 2 min → poi notifica persistente "chiamata persa".
-- Risposta alla notifica: "Chiamami" = chiamata ora; "Ignora" = chiuso; "Gestisci tu" = l'AI esegue solo azioni non critiche già proposte nell'evento, poi notifica l'esito; "Non segnalare più" = soppressione per `dedupe_key` (regole: disattiva quell'automazione dopo conferma; Sentinel: aggiunge alla lista soppressioni).
+- Risposta alla notifica: "Chiamami" = chiamata ora; "Ignora" = chiuso; "Gestisci tu" = il backend esegue direttamente le `allowed_actions` con `auto_ok: true` e non critiche (nessun LLM), poi notifica l'esito; il pulsante compare solo se ne esiste almeno una; "Non segnalare più" = soppressione per `dedupe_key` (regole: disattiva quell'automazione dopo conferma; Sentinel: aggiunge alla lista soppressioni).
 - **Ore di silenzio** (default 23:00–07:30, configurabili): `normale` non diventa chiamata finché non finiscono; `urgente` chiama sempre.
 - Deduplicazione: stesso `dedupe_key` con escalation aperta → non riparte, aggiorna il contesto.
-- Se la condizione rientra prima della chiamata (es. la finestra viene chiusa), l'escalation si annulla: il `CallRequest` porta le entità da ricontrollare.
+- Se la condizione rientra prima della chiamata (es. la finestra viene chiusa), l'escalation si annulla: regole utente tramite `resolved_when`, Sentinel tramite la logica del rilevatore stesso.
+- **Una sola chiamata alla volta.** Richieste concorrenti:
+  - chiamata in corso → la nuova richiesta viene **aggiunta alla chiamata attiva** (il bot riceve il contesto e la cita al primo momento utile) e marcata come gestita in quella chiamata;
+  - chiamata che sta squillando → la nuova richiesta si accoda alla stessa chiamata;
+  - più escalation `normale` in attesa → quando la prima scade, **una sola chiamata** le raccoglie tutte;
+  - `urgente` → chiama subito e assorbe le `normale` in attesa;
+  - tetto anti-spam: al massimo 1 chiamata non urgente ogni 30 min; quelle in eccesso si accorpano alla successiva.
 
 ## 7. Durante la chiamata: contesto e tool HA
 
@@ -171,6 +187,8 @@ Livelli per ogni `CallRequest`:
   - `call_service(domain, service, entity_id, data)` — solo servizi in `allowed_actions` della richiesta, più un allowlist globale configurabile; domìni sempre vietati: `shell_command`, `command_line`, `hassio`, `python_script`, `script` non in allowlist.
   - `end_call()`.
 - **Azioni critiche** (`lock`, `alarm_control_panel`, `cover` di garage/cancello, `valve`, e quanto marcato critico): il tool risponde `needs_confirmation`; l'esecuzione avviene solo se l'ultima frase trascritta di Dario passa `parse_confirmation_intent == AFFIRMATIVE`. Doppio controllo: modello + regex.
+  - Tempistica: con i modelli speech-to-speech la trascrizione dell'utente può arrivare **dopo** la tool call. La seconda chiamata (`confirm=true`) attende fino a 3 s la trascrizione finale del turno utente **successivo** alla richiesta di conferma (identificato da un contatore di turni, non da "l'ultima frase"). Se non arriva o non è `AFFIRMATIVE`, il tool rifiuta e chiede al modello di richiedere conferma. In dubbio si fallisce chiusi.
+  - La trascrizione utente usata per questo controllo viene dalla trascrizione d'ingresso del provider se disponibile, altrimenti da uno STT di Pipecat sulla stessa traccia audio.
 - Fine chiamata: trascrizione, azioni ed esito salvati in SQLite; evento HA `ha_voice_call_ended` con il riassunto (utilizzabile da altre automazioni).
 
 ## 8. Sentinel (rilevamento autonomo)
