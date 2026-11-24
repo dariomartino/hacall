@@ -12,11 +12,11 @@ class Intent(Enum):
 AFFIRMATIVE_PATTERN = re.compile(
     r"\b("
     # Italian affirmative tokens
-    r"s[iì]|confermo|conferma|procedi|esegui|fallo|chiudi|spegni|attiva|apri|accendi|"
+    r"s[iì]|confermo|conferma|procedi|esegui|fallo|"
     r"certamente|certo|esatto|d['\s]?accordo|va\s+bene|fai\s+pure|vai\s+avanti|volentieri|perfetto|"
     # English affirmative tokens
-    r"yes|yeah|yep|sure|proceed|execute|confirm|confirmed|do\s+it|turn\s+off|turn\s+on|"
-    r"close\s+it|open\s+it|go\s+ahead|ok|okay|absolutely|please\s+do|affirmative"
+    r"yes|yeah|yep|sure|proceed|execute|confirm|confirmed|do\s+it|"
+    r"go\s+ahead|ok|okay|absolutely|please\s+do|affirmative"
     r")\b",
     re.IGNORECASE,
 )
