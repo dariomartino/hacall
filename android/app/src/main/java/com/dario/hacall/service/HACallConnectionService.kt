@@ -34,7 +34,7 @@ class HACallConnectionService : ConnectionService() {
             val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return
             val handle = getPhoneAccountHandle(context)
             val phoneAccount = PhoneAccount.builder(handle, "HA Voice Call")
-                .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED or PhoneAccount.CAPABILITY_CALL_PROVIDER)
+                .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)
                 .setHighlightColor(context.getColor(R.color.ha_primary))
                 .setShortDescription("Home Assistant AI Voice Assistant")
                 .addSupportedUriScheme(PhoneAccount.SCHEME_SIP)

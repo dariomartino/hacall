@@ -37,6 +37,9 @@ for _name in ("uvicorn.error", "uvicorn.access"):
 
 async def build_deps() -> Deps:
     settings = load_settings()
+    if settings.debug:
+        logger.remove()
+        logger.add(sys.stderr, level="DEBUG")
     log.info("Codice di associazione app: %s", settings.pairing_code)
     await voice.check_gemini_models(settings)
     store = await Store.open(settings.data_dir / "hacall.db")

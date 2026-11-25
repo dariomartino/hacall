@@ -1,7 +1,7 @@
 name: "HA Voice Call"
 slug: ha_voice_call
 description: "Chiamate vocali con l'AI per controllare la casa"
-version: "0.3.3"
+version: "0.3.4"
 startup: application
 boot: auto
 init: false
@@ -25,6 +25,7 @@ options:
   deepgram_api_key: ""
   elevenlabs_api_key: ""
   confirm_model: ""
+  debug: false
   voice_profiles:
     - name: "gemini"
       type: "gemini_live"
@@ -49,6 +50,7 @@ schema:
   deepgram_api_key: password?
   elevenlabs_api_key: password?
   confirm_model: str?
+  debug: bool?
   voice_profiles:
     - name: str
       type: list(openai_realtime|gemini_live|cascaded)
