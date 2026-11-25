@@ -5,7 +5,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from fastapi import WebSocket
@@ -46,6 +46,7 @@ APP_HANGUP_REASONS = frozenset({"user", "no_answer", "error"})
 END_CALL_WAIT = 10.0  # max wait for the goodbye to finish before hanging up
 TRANSCRIPT_TIMEOUT = 10.0  # a committed turn with no transcript by then counts as empty
 READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fails
+READY_TIMEOUT_WITH_FALLBACK = 8.0  # shorter while a fallback profile can still take over
 WS_CLOSE_TIMEOUT = 0.5  # like Pipecat's: a dead peer must not hold up the end of the call
 AUDIO_CONFIRM_TIMEOUT = 6.0  # gate wait when answers are transcribed from turn audio (transcription included)
 PROMPT_ENTITIES_MAX = 60  # entity list in the prompt, so the model never guesses ids
@@ -65,6 +66,7 @@ class Deps:
     transcriber_factory: Callable[[VoiceProfile, Settings], ConfirmationTranscriber] = build_transcriber
     idle_timeout_secs: float = 300.0  # no audio/speech activity this long ends the call
     ready_timeout_secs: float = READY_TIMEOUT
+    ready_timeout_with_fallback_secs: float = READY_TIMEOUT_WITH_FALLBACK
 
 
 def prompt_states(states: list[dict], settings: Settings, scope: CallScope) -> list[dict]:
@@ -312,6 +314,9 @@ async def _attempt(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
             if t and not t.done():
                 t.cancel()
         link.muted = state.app_input.muted
+    if state.end_reason != _RETRY:  # this attempt is the call: keep what its AI said
+        for line in state.held:
+            await deps.store.add_transcript(call.call_id, "assistant", line)
     return state.end_reason or "dropped"
 
 
@@ -328,6 +333,8 @@ class _CallState:
     watchdog: asyncio.Task | None = None
     feeder: asyncio.Task | None = None
     app_input: _AppInput | None = None
+    # Assistant lines from before the app heard the AI: dropped if a fallback replaces this attempt.
+    held: list[str] = field(default_factory=list)
 
 
 def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallScope, stack: voice.VoiceStack,
@@ -363,7 +370,8 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
     async def finish(reason: str, hangup: str | None = None, graceful: bool = False):
         if state.end_reason:
             return
-        if reason == "failed" and can_retry and not first_turn.is_set():
+        # The fallback can take over only while the app has not heard this attempt's AI.
+        if reason == "failed" and can_retry and not bot_audio_played.is_set():
             # No hangup: the fallback profile takes over the same socket, unseen by the app.
             reason, hangup = _RETRY, None
             websocket.detached = True
@@ -377,7 +385,8 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
 
     async def ready_watchdog():
         try:
-            async with asyncio.timeout(deps.ready_timeout_secs):
+            async with asyncio.timeout(deps.ready_timeout_with_fallback_secs if can_retry
+                                       else deps.ready_timeout_secs):
                 await first_turn.wait()
         except TimeoutError:
             log.error("voice LLM did not start call %s in time", call.call_id)
@@ -501,8 +510,12 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
     async def _assistant_stopped(_aggregator, message):
         if text := message.content.strip():
-            await store.add_transcript(call.call_id, "assistant", text)
-            await send({"type": "transcript", "role": "assistant", "text": text, "final": True})
+            state.held.append(text)
+        if not (can_retry and not bot_audio_played.is_set()):
+            for line in state.held:
+                await store.add_transcript(call.call_id, "assistant", line)
+                await send({"type": "transcript", "role": "assistant", "text": line, "final": True})
+            state.held.clear()
         assistant_idle.set()
 
     if recorder is not None:

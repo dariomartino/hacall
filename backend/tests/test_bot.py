@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketState
 from pipecat.frames.frames import (
     InputAudioRawFrame,
     LLMFullResponseEndFrame,
@@ -87,7 +88,7 @@ def make_call():
 SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.unlock", "lock.porta")])
 
 
-def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0,
+def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0, ready_fb=8.0,
         settings=None, transcriber_factory=None, wrap=None, call=None):
     """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps).
 
@@ -96,7 +97,7 @@ def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, r
     llm = FakeRealtimeLLM(script)
     deps = Deps(settings=settings or make_settings(), store=FakeStore(), ha=FakeHA(), pusher=None,
                 llm_factory=factory or (lambda profile, settings, prompt: wrap(llm) if wrap else llm),
-                idle_timeout_secs=idle, ready_timeout_secs=ready)
+                idle_timeout_secs=idle, ready_timeout_secs=ready, ready_timeout_with_fallback_secs=ready_fb)
     if transcriber_factory:
         deps.transcriber_factory = transcriber_factory
     reasons = []
@@ -725,10 +726,11 @@ def test_gemini_quota_error_uses_fallback(caplog):
 
 
 def test_build_failure_and_ready_timeout_use_fallback():
-    for scripts, ready in (({"gem": None, "std": greet_and_end}, 15.0),     # factory refuses
-                           ({"gem": lambda llm: asyncio.sleep(0), "std": greet_and_end}, 0.5)):  # never speaks
+    for scripts in ({"gem": None, "std": greet_and_end},                        # factory refuses
+                    {"gem": lambda llm: asyncio.sleep(0), "std": greet_and_end}):  # never speaks
         factory, built = by_profile(scripts)
-        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), ready=ready,
+        # With a fallback ready, the first attempt gets the shorter ready timeout.
+        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), ready=30.0, ready_fb=0.5,
                                  transcriber_factory=lambda p, s: ScriptedTranscriber())
         assert built == ["gem", "std"]
         assert [m["type"] for m in msgs].count("ready") == 1 and msgs[0]["type"] == "ready"
@@ -759,9 +761,16 @@ def test_fallback_used_only_once():
         assert reason == "failed"
 
 
+def test_ready_timeout_with_fallback_default_is_shorter():
+    deps = Deps(settings=fallback_settings(), store=FakeStore(), ha=FakeHA(), pusher=None)
+    assert (deps.ready_timeout_with_fallback_secs, deps.ready_timeout_secs) == (8.0, 15.0)
+
+
 def test_error_after_ai_spoke_has_no_fallback():
     async def speak_then_fail(llm):
         await llm.say("Ciao Dario")
+        await llm.push_frame(TTSAudioRawFrame(audio=bytes(4800), sample_rate=24000, num_channels=1))
+        await llm._until(lambda: llm.bot_started > 0)  # the app has heard the AI
         await llm.push_error("Error: connection lost")
 
     factory, built = by_profile({"gem": speak_then_fail, "std": greet_and_end})
@@ -802,3 +811,128 @@ def test_fallback_keeps_app_mute(monkeypatch):
                              transcriber_factory=lambda p, s: ScriptedTranscriber())
     assert built == ["gem", "std"] and reason == "completed"
     assert muted_on_fallback == [True]  # the app's mute survives the switch of profile
+
+
+def fallback_cascaded_settings():
+    settings = cascaded_settings()
+    settings.openai_api_key = "sk-test"
+    settings.voice_profiles.append(VoiceProfile(name="std", type="openai_realtime"))
+    settings.fallback_voice_profile = "std"
+    return settings
+
+
+async def fallback_greets(llm):
+    await llm.say("Sono il riserva")
+    await llm.call("end_call")
+
+
+def test_tts_failing_before_audio_uses_fallback():
+    tts = PassThrough()
+
+    async def text_then_tts_error(llm):  # the turn started, but the TTS never produced audio
+        await llm.say("Ciao Dario")
+        await tts.push_error("Error: TTS request failed (status 401)")
+
+    def factory(profile, settings, prompt):
+        built.append(profile.name)
+        if profile.name == "c":
+            return Cascaded(FakeSTT(), FakeRealtimeLLM(text_then_tts_error), tts)
+        return FakeRealtimeLLM(fallback_greets)
+
+    built = []
+    msgs, reason, _, deps = run(factory=factory, settings=fallback_cascaded_settings(),
+                                transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["c", "std"] and reason == "completed"
+    assert {"type": "hangup", "reason": "ai_unavailable"} not in msgs
+    assert [m["text"] for m in msgs if m["type"] == "transcript"] == ["Sono il riserva"]
+    assert [t for t in deps.store.transcripts if t[1] == "assistant"] == [("c1", "assistant", "Sono il riserva")]
+
+
+def test_llm_probe_failure_uses_fallback(monkeypatch):
+    async def unreachable(base_url):
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(voice, "probe_llm", unreachable)
+    settings = fallback_cascaded_settings()
+    settings.voice_profiles[0].llm, settings.voice_profiles[0].llm_base_url = "openai_compatible", "http://ollama:11434/v1"
+    built = []
+
+    def factory(profile, settings, prompt):
+        built.append(profile.name)
+        if profile.name == "c":
+            return Cascaded(FakeSTT(), FakeRealtimeLLM(), PassThrough())
+        return FakeRealtimeLLM(fallback_greets)
+
+    msgs, reason, _, _ = run(factory=factory, settings=settings,
+                             transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["c", "std"] and reason == "completed"
+    assert msgs[0]["type"] == "ready" and [m["type"] for m in msgs].count("ready") == 1
+
+
+def hold_teardown(monkeypatch, until):
+    """Test-only: a failing attempt's teardown waits for `until()`, so app events land mid-switch."""
+    real = bot.PipelineWorker.cancel
+
+    async def cancel(self, *args, **kw):
+        async with asyncio.timeout(5):
+            while not until():
+                await asyncio.sleep(0.01)
+        await real(self, *args, **kw)
+
+    monkeypatch.setattr(bot.PipelineWorker, "cancel", cancel)
+
+
+def test_app_hangup_during_switch_ends_call(monkeypatch):
+    failing, hangups = [], []
+
+    tasks = []
+
+    class HoldingAppInput(bot._AppInput):
+        """Hands the app's hangup on only once the attempt has failed (without blocking the input)."""
+
+        def __init__(self, on_hangup, **kw):
+            async def later(reason):
+                async with asyncio.timeout(5):
+                    while not failing:
+                        await asyncio.sleep(0.01)
+                await on_hangup(reason)
+                hangups.append(reason)
+
+            async def held(reason):
+                tasks.append(asyncio.create_task(later(reason)))
+
+            super().__init__(held, **kw)
+
+    monkeypatch.setattr(bot, "_AppInput", HoldingAppInput)
+    hold_teardown(monkeypatch, lambda: failing.append(1) or hangups)
+    factory, built = by_profile({"gem": quota_error, "std": greet_and_end})
+    msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), client_steps=hang_up(),
+                             transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert hangups == ["user"] and built == ["gem"]
+    assert reason == "user" and [m["type"] for m in msgs] == ["ready"]
+
+
+def test_app_disconnect_during_switch_is_dropped(monkeypatch):
+    socks = []
+
+    class RecordingSocket(bot._AttemptSocket):
+        def __init__(self, websocket):
+            super().__init__(websocket)
+            socks.append(self)
+
+    monkeypatch.setattr(bot, "_AttemptSocket", RecordingSocket)
+    hold_teardown(monkeypatch, lambda: socks[0].client_state != WebSocketState.CONNECTED)
+
+    async def fail_soon(llm):
+        await asyncio.sleep(0.2)  # whichever comes first, the disconnect or the error, no fallback runs
+        await quota_error(llm)
+
+    def steps(ws_, msgs):
+        msgs.append(ws_.receive_json())
+        ws_.close()
+        return True
+
+    factory, built = by_profile({"gem": fail_soon, "std": greet_and_end})
+    _, reason, _, _ = run(factory=factory, settings=fallback_settings(), client_steps=steps,
+                          transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["gem"] and reason == "dropped"
