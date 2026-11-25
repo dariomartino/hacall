@@ -339,7 +339,20 @@ async def test_request_during_active_call_is_merged(env):
     r = await e.esc.submit({"title": "Finestra"}, None)
     assert e.calls.added == [("c1", r.id)]
     got = await e.store.get_request(r.id)
-    assert (got.status, got.call_id) == ("merged", "c1") and len(e.calls.started) == 1
+    assert (got.status, got.call_id) == ("calling", "c1") and len(e.calls.started) == 1
+    assert "alert_cancel" not in types(e)  # notification kept until the call ends
+    await e.calls.end("completed")
+    assert await status(e, r) == "handled" and types(e).count("alert_cancel") == 2
+
+
+async def test_request_merged_into_active_call_is_retried_if_call_fails(env):
+    e = await env(timings=Timings(10, 0.05, 10))
+    await e.esc.submit({"title": "Fumo", "level": "urgente"}, None)
+    e.calls.answer()
+    r = await e.esc.submit({"title": "Finestra"}, None)
+    await e.calls.end("failed")  # e.g. torn down before the note was spoken
+    await wait_for(lambda: len(e.calls.started) == 2)
+    assert r.id in e.calls.started[1]["request_ids"]
 
 
 async def test_suppressed_key_stores_suppressed_and_sends_nothing(env):
@@ -461,9 +474,59 @@ async def test_suppress_disables_source_automation(env):
     r = await e.esc.submit({"title": "T", "dedupe_key": "k"}, "ctx")
     await e.esc.respond(r.id, "suppress")
     assert e.ha.services == [("automation", "turn_off", {"entity_id": "automation.src"})]
-    assert await status(e, r) == "suppressed" and await e.store.is_suppressed("k")
+    # reversible: no suppression row, re-enabling the automation in HA restores the calls
+    assert await status(e, r) == "suppressed" and not await e.store.is_suppressed("k")
     assert types(e) == ["alert", "alert_cancel"]
     await e.esc.respond(r.id, "suppress")  # allowed on closed requests
+
+
+async def test_suppress_without_automation_stores_suppression(env):
+    e = await env()
+    r = await e.esc.submit({"title": "T", "dedupe_key": "k"}, None)
+    await e.esc.respond(r.id, "suppress")
+    assert e.ha.services == [] and await e.store.is_suppressed("k")
+    assert (await e.esc.submit({"title": "T", "dedupe_key": "k"}, None)).status == "suppressed"
+
+
+async def test_richiama_after_missed_calls_again(env):
+    e = await env(Clock(datetime(2026, 11, 25, 23, 30)), Timings(10, 0.05, 10))
+    r = await e.esc.submit({"title": "Fumo", "level": "urgente"}, None)
+    await e.calls.end("no_answer")
+    await wait_for(lambda: len(e.calls.started) == 2)
+    await e.calls.end("no_answer")
+    assert await status(e, r) == "missed"
+    got = await e.esc.respond(r.id, "call")
+    assert len(e.calls.started) == 3 and got.status == "calling"
+    assert e.calls.started[2]["request_ids"] == [r.id]
+    await e.calls.end("completed")
+    assert await status(e, r) == "handled"
+
+
+async def test_chiamami_on_info_calls_even_in_quiet_hours(env):
+    e = await env(Clock(datetime(2026, 11, 25, 23, 30)), Timings(10, 10, 10))
+    r = await e.esc.submit({"title": "Info", "level": "info"}, None)
+    got = await e.esc.respond(r.id, "call")
+    assert len(e.calls.started) == 1 and got.status == "calling"
+    assert e.calls.started[0]["request_ids"] == [r.id]
+
+
+async def test_gestisci_tu_on_info_runs_actions(env):
+    e = await env()
+    r = await e.esc.submit({"title": "Info", "level": "info", "allowed_actions": ACTIONS}, None)
+    await e.esc.respond(r.id, "handle")
+    assert e.ha.services == [("light", "turn_off", {"x": 1, "entity_id": "light.a"})]
+    assert await status(e, r) == "auto_handled" and types(e) == ["alert", "result"]
+    with pytest.raises(ValueError, match="not_open"):
+        await e.esc.respond(r.id, "handle")
+
+
+async def test_call_on_ignored_request_is_not_open(env):
+    e = await env(timings=Timings(10, 10, 10))
+    r = await e.esc.submit({"title": "F"}, None)
+    await e.esc.respond(r.id, "ignore")
+    with pytest.raises(ValueError, match="not_open"):
+        await e.esc.respond(r.id, "call")
+    assert e.calls.started == []
 
 
 async def test_handle_rejects_critical_and_mismatched_domains(env):

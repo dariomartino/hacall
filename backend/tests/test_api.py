@@ -489,6 +489,35 @@ def test_add_to_ringing_call_extends_context_and_scope(env):
         assert c.portal.call(svc.add_to_call, call_id, req) is False  # ended: neither ringing nor active
 
 
+def test_add_to_call_during_token_check_reaches_prompt(env, monkeypatch):
+    from hacall import calls as calls_mod
+    prompts = []
+
+    def factory(profile, settings, prompt):
+        prompts.append(prompt)
+        return FakeRealtimeLLM(goodbye)
+
+    env.llm_factory = factory
+    req = CallRequest(id="r3", title="Garage aperto", context="Il garage è aperto", level="urgente",
+                      dedupe_key="k", created_at=0)
+    real = calls_mod.consume_call_token
+
+    async def racing(store, call_id, token, now):
+        call = await real(store, call_id, token, now)  # record read before the merge: stale
+        await svc.add_to_call(call_id, req)
+        return call
+
+    monkeypatch.setattr(calls_mod, "consume_call_token", racing)
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        svc = c.app.state.calls
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            read_until_close(ws)
+            wait_status(c, h, call_id, "completed")
+        assert "Il garage è aperto" in prompts[0]
+
+
 def test_respond_api_errors(env):
     with client(env) as c:
         h = pair(c)

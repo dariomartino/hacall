@@ -8,6 +8,8 @@ from firebase_admin import credentials, messaging
 
 log = logging.getLogger(__name__)
 APP_NAME = "hacall"
+CALL_TTL = 60  # seconds: a stale ring is useless
+ALERT_TTL = 86400  # alerts/results still matter after a day offline
 
 
 class Pusher(Protocol):
@@ -15,7 +17,7 @@ class Pusher(Protocol):
         """Send to each token; return tokens that are no longer valid."""
         ...
 
-    async def send_data(self, tokens: list[str], payload: dict[str, str]) -> list[str]:
+    async def send_data(self, tokens: list[str], payload: dict[str, str], ttl: int = ALERT_TTL) -> list[str]:
         """Generic high-priority data message; return tokens that are no longer valid."""
         ...
 
@@ -60,15 +62,15 @@ class FirebasePusher:
             self._app = firebase_admin.get_app(APP_NAME)
 
     async def send_incoming_call(self, tokens: list[str], payload: dict[str, str]) -> list[str]:
-        return await self.send_data(tokens, payload)
+        return await self.send_data(tokens, payload, ttl=CALL_TTL)
 
-    async def send_data(self, tokens: list[str], payload: dict[str, str]) -> list[str]:
+    async def send_data(self, tokens: list[str], payload: dict[str, str], ttl: int = ALERT_TTL) -> list[str]:
         invalid: list[str] = []
         for token in tokens:
             msg = messaging.Message(
                 data=payload,
                 token=token,
-                android=messaging.AndroidConfig(priority="high", ttl=60),
+                android=messaging.AndroidConfig(priority="high", ttl=ttl),
             )
             try:
                 await asyncio.to_thread(messaging.send, msg, app=self._app)

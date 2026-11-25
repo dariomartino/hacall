@@ -307,10 +307,18 @@ Una sola chiamata alla volta: se una chiamata è già attiva la richiesta le vie
 
 | Pulsante | Effetto |
 |---|---|
-| Chiama | Chiama subito, anche nelle ore di silenzio |
+| Chiamami | Chiama subito, anche nelle ore di silenzio (vale anche per le notifiche `info`) |
 | Ignora | La richiesta passa a "ignorata" |
-| Gestisci tu | Esegue solo le azioni con `auto_ok: true` il cui dominio non è in `critical_domains` né tra quelli vietati. Nessuna AI coinvolta; poi arriva una notifica con l'esito |
-| Non segnalare più | Silenzia la `dedupe_key`; se l'automazione sorgente è nota la spegne (`automation.turn_off`) |
+| Gestisci tu | Compare solo se ci sono azioni eseguibili. Esegue solo le azioni con `auto_ok: true` il cui dominio non è in `critical_domains` né tra quelli vietati. Nessuna AI coinvolta; poi arriva una notifica con l'esito |
+| Non segnalare più | Se l'automazione sorgente è nota la spegne (`automation.turn_off`); altrimenti silenzia la `dedupe_key` |
+| Richiama | Sulla notifica "Chiamata persa": richiama subito, anche nelle ore di silenzio |
+
+Se la richiesta è già chiusa (risolta, gestita, ignorata) "Chiamami" e "Gestisci tu" mostrano la notifica "Già chiusa".
+
+Annullare "Non segnalare più":
+
+- con un'automazione nota basta riattivarla in Home Assistant (Impostazioni → Automazioni): le chiamate riprendono subito;
+- senza un'automazione nota (evento lanciato da uno script, dagli Strumenti per sviluppatori o da un'automazione non riconosciuta) il silenzio è permanente per quella `dedupe_key`, cioè il campo `dedupe_key` dell'evento o, se manca, il suo `title`. Per ricevere di nuovo la segnalazione cambia `dedupe_key` (o `title`) nell'evento.
 
 ### Cosa vede l'AI
 

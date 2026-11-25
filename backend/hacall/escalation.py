@@ -136,20 +136,33 @@ class Escalation:
         r = self._reqs.get(request_id) or await self.deps.store.get_request(request_id)
         if r is None:
             raise KeyError(request_id)
+        store = self.deps.store
         if action == "suppress":
             async with self._lock:
-                await self.deps.store.add_suppression(r.dedupe_key)
-                if r.automation_id:
-                    await self._ha_call("automation.turn_off", r.automation_id, {})
+                # reversible: re-enabling the automation in HA restores the calls; a suppression row
+                # only when no automation is known (or turning it off failed)
+                if not (r.automation_id and await self._ha_call("automation.turn_off", r.automation_id, {})):
+                    await store.add_suppression(r.dedupe_key)
                 if r.id in self._reqs:
                     await self._close(r, "suppressed", "Non segnalare più")
             return r
-        if r.id not in self._reqs:
+        if action == "call" and r.id not in self._reqs:  # "Richiama" on missed, "Chiamami" on info
+            async with self._lock:
+                if r.id not in self._reqs:
+                    r = await store.get_request(r.id)
+                    if r.status not in ("missed", "info_sent"):
+                        raise ValueError("not_open")
+                    self._reqs[r.id] = r
+                    await self._save(r, status="notified")
+                r = self._reqs[r.id]
+        if r.id not in self._reqs and not (action == "handle" and r.status == "info_sent"):
             raise ValueError("not_open")
         if action == "handle":
             async with self._lock:
-                if r.id not in self._reqs:
-                    raise ValueError("not_open")
+                if r.id not in self._reqs:  # info requests are never open: re-check the stored status
+                    r = await store.get_request(r.id)
+                    if r.status != "info_sent":
+                        raise ValueError("not_open")
                 done, failed = [], []
                 for a in eligible_actions(r, self.deps.settings):
                     (done if await self._ha_call(a.service, a.entity_id, a.data) else failed).append(a.service)
@@ -161,7 +174,7 @@ class Escalation:
             return r
         if action == "ignore":
             async with self._lock:
-                if r.id not in self._reqs:  # closed meanwhile (resolved, merged...)
+                if r.id not in self._reqs:  # closed meanwhile (resolved, handled...)
                     raise ValueError("not_open")
                 await self._close(r, "ignored", "Ignorata")
             return r
@@ -207,12 +220,10 @@ class Escalation:
                     except ValueError as e:
                         log.warning("request %s not merged: %s", r.id, e)
                         merged = False
-                    if merged and active in self.calls._timers:  # ringing: follows the call's outcome
+                    if merged:  # ringing or active: follows the call's outcome, notification kept until then
                         self._cancel(r.id)
                         self._due.discard(r.id)
                         await self._save(r, status="calling", call_id=active)
-                    elif merged:
-                        await self._close(r, "merged", "Aggiunta alla chiamata in corso", call_id=active)
                     elif r.id in self._due:
                         await self._hold(r)
                 return

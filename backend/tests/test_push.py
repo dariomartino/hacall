@@ -61,3 +61,12 @@ def test_send_data_reports_invalid_tokens(monkeypatch):
 
     monkeypatch.setattr(messaging, "send", fake_send)
     assert asyncio.run(fp.send_data(["ok", "bad"], {"type": "alert"})) == ["bad"]
+
+
+def test_alert_ttl_is_a_day_call_ttl_a_minute(monkeypatch):
+    fp = _pusher(monkeypatch)
+    seen = []
+    monkeypatch.setattr(messaging, "send", lambda msg, app=None: seen.append(msg.android.ttl))
+    asyncio.run(fp.send_data(["ok"], {"type": "alert"}))
+    asyncio.run(fp.send_incoming_call(["ok"], {"type": "incoming_call"}))
+    assert seen == [86400, 60]

@@ -2,6 +2,7 @@
 import logging
 import re
 import sys
+from datetime import datetime
 
 from loguru import logger
 
@@ -41,6 +42,8 @@ async def build_deps() -> Deps:
         logger.remove()
         logger.add(sys.stderr, level="DEBUG")
     log.info("Codice di associazione app: %s", settings.pairing_code)
+    now = datetime.now().astimezone()  # quiet hours use local time: a UTC clock here means a missing TZ
+    log.info("Ora locale: %s (%s)", now.isoformat(timespec="minutes"), now.tzname())
     await voice.check_gemini_models(settings)
     store = await Store.open(settings.data_dir / "hacall.db")
     try:

@@ -134,6 +134,7 @@ class CallService:
             await websocket.close(4409)
             return
         timer.cancel()
+        call = await self.deps.store.get_call(call_id)  # an add_to_call during the token check grew the context
         reason = "failed"
         try:
             await self.deps.store.update_call(call_id, status="active", answered_at=time.time())
