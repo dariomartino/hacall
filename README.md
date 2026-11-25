@@ -137,7 +137,7 @@ Modelli Gemini Live: all'avvio, con `google_api_key` impostata, il log elenca i 
 
 Serve il file JSON del service account Firebase (Console Firebase → Impostazioni progetto → Account di servizio → Genera nuova chiave privata).
 
-- Percorso sull'host per un add-on locale: `/addon_configs/local_ha_voice_call/firebase.json` (raggiungibile via Samba, share `addon_configs`)
+- Percorso sull'host per un add-on locale: `/addon_configs/2db85c17_ha_voice_call/firebase.json` (raggiungibile via Samba, share `addon_configs`)
 - Percorso nel container: `/config/firebase.json` (è il default di `firebase_credentials_path`)
 
 Il file deve chiamarsi esattamente `firebase.json`. Riavvia l'add-on dopo averlo copiato. Se manca, il backend parte lo stesso ma le chiamate di prova rispondono 503 `push_unavailable` (vedi l'errore nel log).
