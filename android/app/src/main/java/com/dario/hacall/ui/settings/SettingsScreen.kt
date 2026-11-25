@@ -112,7 +112,7 @@ private fun VoiceCard(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit
             }
             state.voiceProfiles.firstOrNull { it.name == state.defaultVoiceProfile && !it.available }?.let {
                 Text(
-                    "Profilo non disponibile: ${it.error ?: ""}",
+                    "Profilo non disponibile: ${it.error ?: "non disponibile"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )

@@ -68,6 +68,15 @@ class BackendApiTest {
     }
 
     @Test
+    fun nullModelAndVoiceParsedAsEmpty() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """{"profiles":[{"name":"g","type":"gemini_live","model":null,"voice":null}],"default":"g"}"""))
+        val p = api().voiceProfiles().profiles.single()
+        assertThat(p.model).isEmpty()
+        assertThat(p.voice).isEmpty()
+    }
+
+    @Test
     fun missingAvailabilityFieldDefaultsTrue() = runTest {
         server.enqueue(MockResponse().setBody(
             """{"profiles":[{"name":"a","type":"openai","model":"m","voice":"v"},""" +

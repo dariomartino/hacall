@@ -33,8 +33,9 @@ data class PersonaDto(
 data class VoiceProfileDto(
     val name: String,
     val type: String,
-    val model: String,
-    val voice: String,
+    // Backend sends "" (or null from an older one) for profiles with no fixed model/voice.
+    val model: String = "",
+    val voice: String = "",
     // Defaults keep older backends (without these fields) parsing as available.
     val available: Boolean = true,
     val error: String? = null
@@ -102,7 +103,7 @@ class BackendApi(
     private val client: OkHttpClient
 ) {
     private val base = baseUrl.trimEnd('/')
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; encodeDefaults = true }
     private val jsonType = "application/json".toMediaType()
 
     // Network failures surface as IOException; BackendException is for HTTP errors.

@@ -142,6 +142,6 @@ private fun VoiceDropdown(selected: String?, options: List<VoiceProfileDto>, onS
         }
     }
     options.firstOrNull { it.name == selected && !it.available }?.let {
-        Text("Profilo non disponibile: ${it.error ?: ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        Text("Profilo non disponibile: ${it.error ?: "non disponibile"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
