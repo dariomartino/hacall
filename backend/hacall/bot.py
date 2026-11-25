@@ -224,14 +224,20 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         return "failed"
 
     runner = WorkerRunner(handle_sigint=False)
-    await runner.add_workers(worker)
     try:
+        await runner.add_workers(worker)
         await runner.run()
     finally:
         for t in (state.ending, state.watchdog, state.feeder):
             if t and not t.done():
                 t.cancel()
     return state.end_reason or "dropped"
+
+
+def _log_feeder_crash(task: asyncio.Task) -> None:
+    # A dead feeder leaves the gate unfed: confirmations then time out and are rejected.
+    if not task.cancelled() and (e := task.exception()):
+        log.error("confirmation feeder crashed: %r", e)
 
 
 @dataclass
@@ -383,4 +389,5 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
 
     if recorder is not None:
         state.feeder = asyncio.create_task(feed_gate(gate, recorder, transcriber))
+        state.feeder.add_done_callback(_log_feeder_crash)
     return worker, state

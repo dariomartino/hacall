@@ -55,8 +55,10 @@ class GeminiTranscriber:
         if not pcm16_16k:
             return ""  # no speech captured: nothing a model could hear, or hallucinate
         part = types.Part.from_bytes(data=_wav(pcm16_16k), mime_type="audio/wav")
-        r = await self._client.aio.models.generate_content(model=self._model,
-                                                           contents=[TRANSCRIBE_PROMPT, part])
+        r = await self._client.aio.models.generate_content(
+            model=self._model, contents=[TRANSCRIBE_PROMPT, part],
+            # Thinking adds latency inside the gate's wait and nothing to a verbatim transcript.
+            config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_budget=0)))
         return (r.text or "").strip()
 
 
@@ -104,11 +106,17 @@ class TurnAudioRecorder(FrameProcessor):
         self._current: bytearray | None = None
         self._turns: dict[int, bytes] = {}
         self._changed = asyncio.Event()
+        self._warned_format = False
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame):
-            if self._current is not None:
+            if (frame.sample_rate, frame.num_channels) != (SAMPLE_RATE, 1):
+                if not self._warned_format:  # the byte maths below assumes 16 kHz mono
+                    self._warned_format = True
+                    log.warning("ignoring input audio not 16 kHz mono (%s Hz, %s ch)",
+                                frame.sample_rate, frame.num_channels)
+            elif self._current is not None:
                 self._current += frame.audio[:self._max - len(self._current)]
             elif self._preroll_max:
                 self._preroll = (self._preroll + frame.audio)[-self._preroll_max:]

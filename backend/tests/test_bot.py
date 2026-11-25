@@ -397,10 +397,31 @@ class ScriptedTranscriber:
     def __init__(self, *heard):
         self.heard = list(heard)
         self.calls = 0
+        self.audio = []
 
     async def transcribe(self, pcm16_16k):
         self.calls += 1
-        return self.heard.pop(0)
+        self.audio.append(pcm16_16k)
+        return self.heard.pop(0) if pcm16_16k else ""  # like the real ones: no audio, no text
+
+
+SPEECH = b"\x01\x00" * 320  # 20 ms at 16 kHz; far below Silero's threshold, so no VAD turn
+
+
+def speak_after_actions(ws_, msgs):
+    """Client: one audio frame after each action message, so the next turn's pre-roll holds it."""
+    while (m := ws_.receive())["type"] != "websocket.close":
+        if m.get("text"):
+            msgs.append(json.loads(m["text"]))
+            if msgs[-1]["type"] == "action":
+                ws_.send_bytes(SPEECH)
+    return True
+
+
+async def answer_turn(llm):
+    """The answer: once the client's audio (sent on the request) has passed the recorder."""
+    await llm._until(lambda: llm.audio_frames > 0)
+    await llm.user_turn()
 
 
 async def provider_says(llm, text):
@@ -410,19 +431,21 @@ async def provider_says(llm, text):
 
 def test_gemini_critical_action_confirmed_by_spoken_si():
     async def script(llm):
+        await llm.say("Ciao Dario")                # the AI has spoken: app audio now flows
         await llm.user_turn()                      # the command: no request yet, never transcribed
         await provider_says(llm, "apri la porta")
         await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
-        await llm.user_turn()                      # the answer
+        await answer_turn(llm)
         await provider_says(llm, "sì")
         await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta", confirm=True)
         await llm.call("end_call")
 
     t = ScriptedTranscriber("sì")
-    msgs, reason, llm, deps = run(script, settings=gemini_settings(), transcriber_factory=lambda p, s: t)
+    msgs, reason, llm, deps = run(script, settings=gemini_settings(), transcriber_factory=lambda p, s: t,
+                                  client_steps=speak_after_actions)
     assert [r["status"] for r in llm.results[:2]] == ["needs_confirmation", "executed"]
     assert deps.ha.calls == [("lock", "unlock", {"entity_id": "lock.porta"})]
-    assert t.calls == 1
+    assert t.audio == [SPEECH]  # the answer turn's own audio, through the real pipeline
     assert {"type": "transcript", "role": "user", "text": "sì", "final": True} in msgs
     assert ("c1", "user", "apri la porta") in deps.store.transcripts
     assert reason == "completed"
@@ -439,17 +462,20 @@ def test_gemini_provider_transcript_never_reaches_gate(monkeypatch):
         await llm.call("end_call")
 
     async def answer_heard_as_no(llm):       # provider "sì", the turn's own audio says "no"
+        await llm.say("Ciao Dario")
         await llm.user_turn()
         await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
-        await llm.user_turn()
+        await answer_turn(llm)
         await provider_says(llm, "sì")
         await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta", confirm=True)
         await llm.call("end_call")
 
     for script, t in ((no_answer_turn, ScriptedTranscriber()), (answer_heard_as_no, ScriptedTranscriber("no"))):
-        msgs, _, llm, deps = run(script, settings=gemini_settings(), transcriber_factory=lambda p, s: t)
+        msgs, _, llm, deps = run(script, settings=gemini_settings(), transcriber_factory=lambda p, s: t,
+                                 client_steps=speak_after_actions)
         assert llm.results[1]["status"] == "rejected"  # "no" already dropped the request: no_pending
         assert deps.ha.calls == []
+        assert t.heard == []  # "no" was heard from real turn audio
         assert {"type": "transcript", "role": "user", "text": "sì", "final": True} in msgs
 
 
@@ -460,3 +486,15 @@ def test_gemini_transcriber_unavailable_fails_call():
     msgs, reason, _, _ = run(settings=gemini_settings(), transcriber_factory=boom)
     assert msgs == [{"type": "hangup", "reason": "ai_unavailable"}]
     assert reason == "failed"
+
+
+async def test_feeder_crash_is_logged(caplog):
+    async def crash():
+        raise RuntimeError("boom")
+
+    task = asyncio.create_task(crash())
+    task.add_done_callback(bot._log_feeder_crash)
+    with pytest.raises(RuntimeError):
+        await task
+    await asyncio.sleep(0)  # done callbacks run on the next loop step
+    assert any(r.levelname == "ERROR" and "feeder" in r.getMessage() for r in caplog.records)

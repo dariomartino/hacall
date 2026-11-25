@@ -41,6 +41,16 @@ async def test_recorder_keeps_each_local_turn_with_preroll():
     later.cancel()
 
 
+async def test_recorder_ignores_audio_not_16k_mono(caplog):
+    rec = TurnAudioRecorder(preroll_secs=0)
+    odd = [InputAudioRawFrame(audio=bytes(480), sample_rate=24000, num_channels=1),
+           InputAudioRawFrame(audio=bytes(640), sample_rate=16000, num_channels=2)]
+    frames = [UserStartedSpeakingFrame(), odd[0], audio(1), odd[1], odd[0], UserStoppedSpeakingFrame()]
+    await run_test(rec, frames_to_send=frames, expected_down_frames=[type(f) for f in frames])
+    assert await rec.next_turn_after(0) == audio(1).audio
+    assert caplog.text.count("not 16 kHz mono") == 1
+
+
 async def test_recorder_caps_turn_audio():
     rec = TurnAudioRecorder(max_secs=0.05, preroll_secs=0)
     frames = [UserStartedSpeakingFrame(), *(audio(7) for _ in range(20)), UserStoppedSpeakingFrame()]
@@ -123,14 +133,15 @@ def wav_pcm(wav: bytes) -> tuple[int, int, int, bytes]:
 async def test_gemini_transcriber_sends_wav_and_italian_prompt():
     seen = {}
 
-    async def generate_content(*, model, contents):
-        seen.update(model=model, contents=contents)
+    async def generate_content(*, model, contents, config):
+        seen.update(model=model, contents=contents, config=config)
         return SimpleNamespace(text=" sì \n")
 
     t = GeminiTranscriber("g-key")
     t._client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
     assert await t.transcribe(b"\x01\x02" * 100) == "sì"
     assert seen["model"] == "gemini-2.5-flash"
+    assert seen["config"].thinking_config.thinking_budget == 0  # transcription needs no thinking
     prompt, part = seen["contents"]
     assert "Trascrivi esattamente in italiano" in prompt
     assert part.inline_data.mime_type == "audio/wav"
