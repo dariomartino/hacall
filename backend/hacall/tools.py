@@ -27,6 +27,7 @@ class AllowedAction:
     service: str  # "domain.service"
     entity_id: str
     data: dict = field(default_factory=dict)
+    auto_ok: bool = False
 
     def __post_init__(self):
         self.service = self.service.strip().lower()

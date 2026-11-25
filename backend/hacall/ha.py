@@ -1,6 +1,7 @@
 """Home Assistant WebSocket client: auth, state cache, service calls, auto-reconnect."""
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 import aiohttp
 
@@ -32,6 +33,9 @@ class HAClient:
         self._next_id = 0
         self.connected = False
         self._reader: asyncio.Task | None = None
+        self._event_listeners: list[tuple[str, Callable[[dict, str | None], Awaitable[None]]]] = []
+        self._state_listeners: list[Callable[[str], None]] = []
+        self._bg: set[asyncio.Task] = set()
 
     async def start(self) -> None:
         self._session = aiohttp.ClientSession()
@@ -59,6 +63,22 @@ class HAClient:
 
     def get_state(self, entity_id: str) -> dict | None:
         return self._states.get(entity_id)
+
+    def add_event_listener(self, event_type: str, cb: Callable[[dict, str | None], Awaitable[None]]) -> None:
+        """cb(event_data, context_id); subscribed on every (re)connect."""
+        self._event_listeners.append((event_type, cb))
+
+    def add_state_listener(self, cb: Callable[[str], None]) -> None:
+        self._state_listeners.append(cb)
+
+    def automation_for_context(self, context_id: str | None) -> str | None:
+        """HA stamps an automation entity's state with the run's context when it triggers."""
+        if not context_id:
+            return None
+        for eid, s in self._states.items():
+            if eid.startswith("automation.") and (s.get("context") or {}).get("id") == context_id:
+                return eid
+        return None
 
     def all_states(self) -> list[dict]:
         return list(self._states.values())
@@ -123,6 +143,8 @@ class HAClient:
                 self.connected = True
                 # Subscribe first so no change is lost between get_states and subscribe.
                 await self._command({"type": "subscribe_events", "event_type": "state_changed"})
+                for et in {et for et, _ in self._event_listeners} - {"state_changed"}:
+                    await self._command({"type": "subscribe_events", "event_type": et})
                 states = await self._command({"type": "get_states"})
                 # events that arrived while get_states was in flight are newer than the snapshot
                 self._states = {**{s["entity_id"]: s for s in states}, **self._states}
@@ -149,17 +171,39 @@ class HAClient:
                         else:
                             fut.set_exception(HAError((m.get("error") or {}).get("message", "error")))
                 elif m.get("type") == "event":
-                    d = (m.get("event") or {}).get("data") or {}
-                    eid = d.get("entity_id")
-                    if eid and d.get("new_state"):
-                        self._states[eid] = d["new_state"]
-                    elif eid:
-                        self._states.pop(eid, None)
+                    ev = m.get("event") or {}
+                    d = ev.get("data") or {}
+                    if ev.get("event_type") == "state_changed":
+                        eid = d.get("entity_id")
+                        if eid and d.get("new_state"):
+                            self._states[eid] = d["new_state"]
+                        elif eid:
+                            self._states.pop(eid, None)
+                        if eid:
+                            for scb in self._state_listeners:
+                                try:
+                                    scb(eid)
+                                except Exception:
+                                    log.exception("state listener failed")
+                    for et, cb in self._event_listeners:
+                        if et == ev.get("event_type"):
+                            self._spawn(cb(d, (ev.get("context") or {}).get("id")))
         except Exception:
             log.exception("HA reader failed, reconnecting")
         finally:
             self._mark_disconnected()
             await ws.close()
+
+    def _spawn(self, coro) -> None:
+        # own task: a slow or failing listener must not stall or kill the reader
+        async def guard():
+            try:
+                await coro
+            except Exception:
+                log.exception("event listener failed")
+        t = asyncio.create_task(guard())
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
 
     async def _run(self) -> None:
         delay = self._base

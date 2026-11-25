@@ -1,3 +1,4 @@
+import json
 import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -5,7 +6,10 @@ from typing import Literal
 
 import aiosqlite
 
-SCHEMA_VERSION = 1
+from hacall.requests import CallRequest, Condition
+from hacall.tools import AllowedAction
+
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
   fcm_token TEXT UNIQUE);
@@ -19,6 +23,13 @@ CREATE TABLE transcript (id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, role TEX
   text TEXT NOT NULL, ts REAL NOT NULL);
 CREATE TABLE actions (id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, service TEXT NOT NULL,
   entity_id TEXT, status TEXT NOT NULL, message TEXT, ts REAL NOT NULL);
+"""
+SCHEMA_V2 = """
+CREATE TABLE requests (id TEXT PRIMARY KEY, title TEXT NOT NULL, context TEXT NOT NULL,
+  level TEXT NOT NULL, dedupe_key TEXT NOT NULL, created_at REAL NOT NULL, entities TEXT NOT NULL,
+  allowed_actions TEXT NOT NULL, resolved_when TEXT NOT NULL, voice_profile TEXT, automation_id TEXT,
+  status TEXT NOT NULL, notified_at REAL, call_id TEXT, outcome TEXT);
+CREATE TABLE suppressions (dedupe_key TEXT PRIMARY KEY, created_at REAL NOT NULL);
 """
 
 
@@ -75,6 +86,20 @@ class ActionLine:
 
 _CALL_FIELDS = [f.name for f in fields(CallRecord)]
 _UPDATABLE = set(_CALL_FIELDS) - {"call_id"}
+_REQ_FIELDS = [f.name for f in fields(CallRequest)]
+_REQ_JSON = {"entities", "allowed_actions", "resolved_when"}
+_REQ_UPDATABLE = set(_REQ_FIELDS) - {"id"}
+
+
+def _req_json(k, v):
+    return json.dumps([asdict(x) if hasattr(x, "__dataclass_fields__") else x for x in v]) if k in _REQ_JSON else v
+
+
+def _request(r) -> CallRequest:
+    d = {k: json.loads(v) if k in _REQ_JSON else v for k, v in dict(r).items()}
+    d["allowed_actions"] = [AllowedAction(**a) for a in d["allowed_actions"]]
+    d["resolved_when"] = [Condition(**c) for c in d["resolved_when"]]
+    return CallRequest(**d)
 
 
 def _call(r) -> CallRecord:
@@ -92,7 +117,9 @@ class Store:
         self = cls(db)
         version = (await (await db.execute("PRAGMA user_version")).fetchone())[0]
         if version == 0:
-            await db.executescript(SCHEMA + f"PRAGMA user_version = {SCHEMA_VERSION};")
+            await db.executescript(SCHEMA + SCHEMA_V2 + f"PRAGMA user_version = {SCHEMA_VERSION};")
+        elif version == 1:
+            await db.executescript(SCHEMA_V2 + f"PRAGMA user_version = {SCHEMA_VERSION};")
         await db.commit()
         return self
 
@@ -211,3 +238,34 @@ class Store:
         rows = await self._all(
             "SELECT service, entity_id, status, message, ts FROM actions WHERE call_id = ? ORDER BY id", call_id)
         return [ActionLine(**dict(r)) for r in rows]
+
+    # requests
+    async def add_request(self, r: CallRequest):
+        vals = [_req_json(k, getattr(r, k)) for k in _REQ_FIELDS]
+        await self._run(f"INSERT INTO requests ({', '.join(_REQ_FIELDS)}) VALUES ({', '.join('?' * len(vals))})", *vals)
+
+    async def update_request(self, id: str, **f):
+        if bad := set(f) - _REQ_UPDATABLE:
+            raise ValueError(f"unknown request fields: {sorted(bad)}")
+        if f:  # keys are whitelisted above
+            sets = ", ".join(f"{k} = ?" for k in f)
+            await self._run(f"UPDATE requests SET {sets} WHERE id = ?", *[_req_json(k, v) for k, v in f.items()], id)
+
+    async def get_request(self, id: str) -> CallRequest | None:
+        r = await self._one("SELECT * FROM requests WHERE id = ?", id)
+        return _request(r) if r else None
+
+    async def open_requests(self) -> list[CallRequest]:
+        rows = await self._all("SELECT * FROM requests WHERE status IN ('notified', 'waiting', 'calling') "
+                               "ORDER BY created_at")
+        return [_request(r) for r in rows]
+
+    async def list_requests(self, limit: int, offset: int) -> list[CallRequest]:
+        rows = await self._all("SELECT * FROM requests ORDER BY created_at DESC LIMIT ? OFFSET ?", limit, offset)
+        return [_request(r) for r in rows]
+
+    async def add_suppression(self, key: str):
+        await self._run("INSERT OR IGNORE INTO suppressions (dedupe_key, created_at) VALUES (?, ?)", key, time.time())
+
+    async def is_suppressed(self, key: str) -> bool:
+        return await self._one("SELECT 1 FROM suppressions WHERE dedupe_key = ?", key) is not None

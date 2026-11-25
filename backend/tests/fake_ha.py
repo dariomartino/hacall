@@ -18,7 +18,7 @@ class FakeHA:
         self._fail: str | None = None
         self.hang_next: str | None = None
         self._conns: list[web.WebSocketResponse] = []
-        self._subs: list[tuple[web.WebSocketResponse, int]] = []
+        self._subs: list[tuple[web.WebSocketResponse, int, str]] = []
         app = web.Application()
         app.router.add_get("/api/websocket", self._ws)
         self._server = TestServer(app)
@@ -59,11 +59,17 @@ class FakeHA:
     async def set_state(self, entity_id, state, attributes=None):
         old = self.states.get(entity_id)
         new = self.states[entity_id] = self._make_state(entity_id, state, attributes)
-        self._subs = [(w, i) for w, i in self._subs if not w.closed]
-        for ws, mid in self._subs:
-            await ws.send_json({"id": mid, "type": "event", "event": {
-                "event_type": "state_changed",
-                "data": {"entity_id": entity_id, "old_state": old, "new_state": new}}})
+        await self._push("state_changed", {"entity_id": entity_id, "old_state": old, "new_state": new})
+
+    async def fire(self, event_type, data, context_id=None):
+        await self._push(event_type, data, context_id)
+
+    async def _push(self, event_type, data, context_id=None):
+        self._subs = [s for s in self._subs if not s[0].closed]
+        for ws, mid, et in self._subs:
+            if et == event_type:
+                await ws.send_json({"id": mid, "type": "event", "event": {
+                    "event_type": event_type, "data": data, "context": {"id": context_id}}})
 
     async def _ws(self, request):
         ws = web.WebSocketResponse()
@@ -93,7 +99,7 @@ class FakeHA:
         if t == "get_states":
             ok["result"] = list(self.states.values())
         elif t == "subscribe_events":
-            self._subs.append((ws, mid))
+            self._subs.append((ws, mid, m.get("event_type")))
         elif t == "call_service":
             if self._fail:
                 msg, self._fail = self._fail, None

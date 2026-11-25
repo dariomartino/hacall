@@ -98,3 +98,41 @@ async def test_replace_personas_rolls_back_on_insert_error(store):
         await store.replace_personas(did, [persona("dup"), persona("dup")])
     assert await store.get_persona("old") is not None
     assert await store.get_persona("dup") is None
+
+
+async def test_store_v1_db_migrates_to_v2_keeping_calls(tmp_path):
+    import aiosqlite
+
+    from hacall.store import SCHEMA
+    p = tmp_path / "db.sqlite"
+    db = await aiosqlite.connect(p)
+    await db.executescript(SCHEMA + "PRAGMA user_version = 1;")
+    await db.execute("INSERT INTO calls (call_id, title, context, status, token_used, created_at) "
+                     "VALUES ('c1', 't', 'x', 'completed', 0, 1.0)")
+    await db.commit()
+    await db.close()
+    s = await Store.open(p)
+    assert (await s.get_call("c1")).title == "t"
+    assert await s.open_requests() == []
+    await s.close()
+
+
+async def test_store_request_roundtrip_and_open_requests(store):
+    from hacall.requests import parse_request
+    r = parse_request({"title": "t", "entities": ["light.x"],
+                       "allowed_actions": [{"service": "light.turn_off", "entity_id": "light.x", "auto_ok": True}],
+                       "resolved_when": [{"entity_id": "a.b", "state": "on"}]}, "automation.a", 1.0)
+    await store.add_request(r)
+    assert await store.get_request(r.id) == r
+    assert await store.open_requests() == []
+    await store.update_request(r.id, status="waiting", outcome="ok")
+    got = (await store.open_requests())[0]
+    assert got.status == "waiting" and got.outcome == "ok" and got.allowed_actions == r.allowed_actions
+    await store.update_request(r.id, status="resolved")
+    assert await store.open_requests() == [] and len(await store.list_requests(10, 0)) == 1
+    with pytest.raises(ValueError):
+        await store.update_request(r.id, bogus="x")
+    assert not await store.is_suppressed("k")
+    await store.add_suppression("k")
+    await store.add_suppression("k")
+    assert await store.is_suppressed("k")

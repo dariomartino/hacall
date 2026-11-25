@@ -97,3 +97,41 @@ async def test_command_timeout(fake_ha):
 async def test_exposed_entities_only_those_exposed_to_assist(client, fake_ha):
     fake_ha.exposed = {"light.x": {"conversation": True}, "switch.y": {"conversation": False, "cloud.alexa": True}}
     assert await client.exposed_entities() == {"light.x"}
+
+
+async def test_ha_event_listener_receives_request_and_context(client, fake_ha):
+    got = []
+
+    async def cb(data, ctx):
+        got.append((data, ctx))
+
+    client.add_event_listener("ha_voice_call_request", cb)
+    await fake_ha.drop_connections()  # listener registered late: subscribes on reconnect
+    await wait_for(lambda: not client.connected)
+    await wait_for(lambda: client.connected)
+    await wait_for(lambda: any(t == "ha_voice_call_request" for _, _, t in fake_ha._subs))
+    await fake_ha.fire("ha_voice_call_request", {"title": "x"}, "ctx1")
+    await wait_for(lambda: got)
+    assert got == [({"title": "x"}, "ctx1")]
+    await fake_ha.fire("other", {"entity_id": "light.zzz", "new_state": {"state": "on"}})
+    await fake_ha.fire("ha_voice_call_request", {"title": "y"}, None)
+    await wait_for(lambda: len(got) == 2)
+    assert client.get_state("light.zzz") is None
+
+
+async def test_ha_state_listener_called(client, fake_ha):
+    seen = []
+    client.add_state_listener(seen.append)
+    await fake_ha.set_state("light.x", "on")
+    await wait_for(lambda: seen)
+    assert seen == ["light.x"] and client.get_state("light.x")["state"] == "on"
+
+
+async def test_ha_automation_for_context(client, fake_ha):
+    assert client.automation_for_context(None) is None
+    await fake_ha.set_state("automation.a", "on")
+    await fake_ha.set_state("automation.b", "on")
+    await wait_for(lambda: client.get_state("automation.b"))
+    client._states["automation.b"]["context"] = {"id": "ctx9"}
+    assert client.automation_for_context("ctx9") == "automation.b"
+    assert client.automation_for_context("nope") is None
