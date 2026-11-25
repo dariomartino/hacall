@@ -7,10 +7,12 @@ import com.dario.hacall.HACallApp
 import com.dario.hacall.network.BackendApi
 import com.dario.hacall.network.BackendException
 import com.dario.hacall.network.sharedHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
 
 /** POSTs the chosen action for a request; also used by SuppressConfirmActivity via [respond]. */
 class AlertActionReceiver : BroadcastReceiver() {
@@ -19,17 +21,21 @@ class AlertActionReceiver : BroadcastReceiver() {
         const val EXTRA_REQUEST_ID = "request_id"
         const val EXTRA_ACTION = "action"
 
+        // goAsync gives ~10 s: fail fast so the retry notice is posted in time.
+        private val shortClient by lazy { sharedHttpClient.newBuilder().callTimeout(8, TimeUnit.SECONDS).build() }
+
         /** Sends [action]; on success (or a request that is gone/closed) removes the notification, else shows the retry hint. */
         suspend fun respond(context: Context, requestId: String, action: String) {
             val notifier = CallNotificationManager.getInstance(context)
             try {
                 val prefs = HACallApp.userPreferences
                 val url = prefs.userSettingsFlow.first().backendUrl
-                BackendApi(url, prefs.deviceKey, sharedHttpClient).respond(requestId, action)
+                BackendApi(url, prefs.deviceKey, shortClient).respond(requestId, action)
                 notifier.cancelRequest(requestId)
             } catch (e: BackendException) {
                 if (e.code == 404 || e.code == 409) notifier.cancelRequest(requestId) else notifier.showRespondFailed(requestId)
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 notifier.showRespondFailed(requestId)
             }
         }

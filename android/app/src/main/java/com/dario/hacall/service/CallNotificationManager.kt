@@ -121,7 +121,7 @@ class CallNotificationManager private constructor(private val context: Context) 
             context, (alert.requestId + "_suppress").hashCode(),
             Intent(context, SuppressConfirmActivity::class.java).apply {
                 putExtra(AlertActionReceiver.EXTRA_REQUEST_ID, alert.requestId)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

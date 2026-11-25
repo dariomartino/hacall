@@ -64,6 +64,7 @@
             android:name=".ui.alert.SuppressConfirmActivity"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:taskAffinity=""
             android:theme="@style/Theme.HACall.Dialog" />
 
         <!-- Active Call Activity with Full-Screen Lockscreen Capabilities -->
