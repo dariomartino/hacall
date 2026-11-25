@@ -45,7 +45,8 @@ def _reset_pair_limiter():
 
 @pytest.fixture
 def env(tmp_path, ha_server):
-    env = SimpleNamespace(script=None, pusher=FakePusher(), ha=ha_server, deps=None, ha_token=TOKEN)
+    env = SimpleNamespace(script=None, pusher=FakePusher(), ha=ha_server, deps=None, ha_token=TOKEN,
+                          fallback=None, llm_factory=None)
 
     async def factory():
         settings = Settings(public_url="https://x", pairing_code=CODE, openai_api_key="sk-test",
@@ -54,12 +55,12 @@ def env(tmp_path, ha_server):
                                             VoiceProfile(name="casc", type="cascaded", stt="deepgram", llm="openai_compatible",
                                                          llm_api_key="SECRET-LLM", tts="piper", tts_base_url="http://p"),
                                             VoiceProfile(name="alt", type="openai_realtime", voice="cedar")],
-                            default_voice_profile="std", ha_url=ha_server.url, ha_token=TOKEN,
-                            data_dir=tmp_path)
+                            default_voice_profile="std", fallback_voice_profile=env.fallback,
+                            ha_url=ha_server.url, ha_token=TOKEN, data_dir=tmp_path)
         store = await Store.open(tmp_path / "hacall.db")
         env.deps = Deps(settings=settings, store=store, ha=HAClient(ha_server.url, env.ha_token),
                         pusher=env.pusher,
-                        llm_factory=lambda profile, s, prompt: FakeRealtimeLLM(env.script))
+                        llm_factory=env.llm_factory or (lambda profile, s, prompt: FakeRealtimeLLM(env.script)))
         return env.deps
 
     env.factory = factory
@@ -276,7 +277,29 @@ def test_call_end_fires_ha_event(env):
             read_until_close(ws)
             ev = wait_until(lambda: ended_events(env), "ha event")
         assert ev == [{"call_id": call_id, "title": "Chiamata di prova", "status": "completed", "end_reason": "completed",
-                       "summary": "assistant: Ciao Dario\nuser: ciao a te"}]
+                       "voice_profile": "std", "summary": "assistant: Ciao Dario\nuser: ciao a te"}]
+
+
+def test_history_records_effective_profile(env):
+    def factory(profile, settings, prompt):
+        if profile.name == "alt":
+            raise RuntimeError("429 quota exceeded")
+        return FakeRealtimeLLM(goodbye)
+
+    env.fallback, env.llm_factory = "std", factory
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env, voice_profile="alt")
+        assert get_call(c, h, call_id)["voice_profile"] == "alt"
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            msgs, _ = read_until_close(ws)
+            call = wait_status(c, h, call_id, "completed")
+            ev = wait_until(lambda: ended_events(env), "ha event")
+        assert msgs[0]["type"] == "ready" and [m["type"] for m in msgs].count("ready") == 1
+        assert [m for m in msgs if m["type"] == "hangup"] == [{"type": "hangup", "reason": "completed"}]
+        assert call["voice_profile"] == "std" and call["end_reason"] == "completed"
+        assert ev[0]["voice_profile"] == "std"
+        assert c.get("/api/calls?limit=10&offset=0", headers=h).json()[0]["voice_profile"] == "std"
 
 
 def test_hangup_frame_reaches_app_before_close(env):

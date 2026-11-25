@@ -113,24 +113,27 @@ class CallService:
             log.exception("call %s failed", call_id)
         finally:
             # shielded: a server shutdown cancelling the handler must still close the record
-            await asyncio.shield(self._end(call_id, FINAL_STATUS.get(reason, "failed"), reason))
+            # run_call leaves the profile it actually used (maybe the fallback) in call.voice_profile
+            await asyncio.shield(self._end(call_id, FINAL_STATUS.get(reason, "failed"), reason,
+                                           voice_profile=call.voice_profile))
 
     async def _no_answer(self, call_id: str) -> None:
         await asyncio.sleep(self._timeout)
         if self._timers.pop(call_id, None) is not None:
             await self._end(call_id, "no_answer", "no_answer")
 
-    async def _end(self, call_id: str, status: str, reason: str) -> None:
+    async def _end(self, call_id: str, status: str, reason: str, **fields) -> None:
         if self._active == call_id:
             self._active = None
         self._scopes.pop(call_id, None)
         store = self.deps.store
-        await store.update_call(call_id, status=status, ended_at=time.time(), end_reason=reason)
+        await store.update_call(call_id, status=status, ended_at=time.time(), end_reason=reason, **fields)
         call = await store.get_call(call_id)
         summary = "\n".join(f"{t.role}: {t.text}" for t in (await store.transcript(call_id))[-5:])
         try:
             await self.deps.ha.fire_event(END_EVENT, {"call_id": call_id, "title": call.title,
                                                       "status": status, "end_reason": reason,
+                                                      "voice_profile": call.voice_profile,
                                                       "summary": summary})
         except Exception as e:
             log.error("could not fire %s for call %s: %s", END_EVENT, call_id, e)

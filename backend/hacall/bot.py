@@ -1,6 +1,7 @@
 """Pipecat call bot: app WebSocket <-> realtime voice LLM, with HA tools and the confirmation gate."""
 import asyncio
 import contextlib
+import json
 import logging
 from collections import deque
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from fastapi import WebSocket
+from starlette.websockets import WebSocketState
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -34,7 +36,7 @@ from hacall.confirm_audio import ConfirmationTranscriber, TurnAudioRecorder, bui
 from hacall.ha import HAClient
 from hacall.push import Pusher
 from hacall.serializer import HACallSerializer, message_frame
-from hacall.settings import Settings, VoiceProfile, get_profile
+from hacall.settings import Settings, VoiceProfile, get_profile, profile_problems
 from hacall.store import CallRecord, Persona, Store
 from hacall.tools import ActionEvent, CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
 
@@ -44,10 +46,12 @@ APP_HANGUP_REASONS = frozenset({"user", "no_answer", "error"})
 END_CALL_WAIT = 10.0  # max wait for the goodbye to finish before hanging up
 TRANSCRIPT_TIMEOUT = 10.0  # a committed turn with no transcript by then counts as empty
 READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fails
+WS_CLOSE_TIMEOUT = 0.5  # like Pipecat's: a dead peer must not hold up the end of the call
 AUDIO_CONFIRM_TIMEOUT = 6.0  # gate wait when answers are transcribed from turn audio (transcription included)
 PROMPT_ENTITIES_MAX = 60  # entity list in the prompt, so the model never guesses ids
 # A text LLM needs a user message to answer (Anthropic rejects a system-only request).
 CALL_ANSWERED = "(Dario ha risposto alla chiamata.)"
+_RETRY = "retry"  # attempt end reason: it failed before the AI spoke, the fallback profile may take over
 
 
 @dataclass
@@ -162,10 +166,10 @@ class _AppInput(FrameProcessor):
     turn_detection=False, OpenAI's default server VAD could commit a user item by itself.
     """
 
-    def __init__(self, on_hangup):
+    def __init__(self, on_hangup, muted: bool = False):
         super().__init__()
         self._on_hangup = on_hangup
-        self._muted = False
+        self.muted = muted
         self.ready = False
 
     async def process_frame(self, frame, direction):
@@ -173,10 +177,10 @@ class _AppInput(FrameProcessor):
         if isinstance(frame, InputTransportMessageFrame):
             msg = frame.message
             if msg["type"] == "mute":
-                self._muted = msg.get("muted") is True
+                self.muted = msg.get("muted") is True
             elif msg["type"] == "hangup":
                 await self._on_hangup(msg.get("reason"))
-        elif not (isinstance(frame, InputAudioRawFrame) and (self._muted or not self.ready)):
+        elif not (isinstance(frame, InputAudioRawFrame) and (self.muted or not self.ready)):
             await self.push_frame(frame, direction)
 
 
@@ -199,11 +203,55 @@ class _TranscriptTap(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class _AttemptSocket:
+    """The app WebSocket as one attempt's transport sees it.
+
+    The transport never closes it (run_call does, after the last attempt), so a fallback
+    attempt can take over the same socket; once detached, the failed attempt cannot write to it.
+    """
+
+    def __init__(self, websocket: WebSocket):
+        self._ws = websocket
+        self.detached = False
+
+    def __getattr__(self, name):
+        return getattr(self._ws, name)
+
+    async def send_text(self, data: str):
+        if not self.detached:
+            await self._ws.send_text(data)
+
+    async def send_bytes(self, data: bytes):
+        if not self.detached:
+            await self._ws.send_bytes(data)
+
+    async def close(self, code: int = 1000, reason: str | None = None):
+        pass
+
+
+@dataclass
+class _Link:
+    """What the app has been sent or has set on the socket, carried across attempts."""
+    ready_sent: bool = False
+    muted: bool = False
+
+
+def _fallback_for(settings: Settings, profile: VoiceProfile) -> VoiceProfile | None:
+    name = settings.fallback_voice_profile
+    if not name or name == profile.name:
+        return None
+    fallback = get_profile(settings, name)
+    return None if profile_problems(settings, fallback) else fallback
+
+
 async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope) -> str:
     """Run one accepted call WebSocket to the end; returns the end reason.
 
     "completed" (end_call), the app's hangup reason ("user" | "no_answer" | "error"),
     "dropped" (client gone without hangup) or "failed" (voice LLM unavailable).
+    If the chosen profile fails before the AI speaks, fallback_voice_profile (if set, different
+    and available) gets one attempt on the same socket. call.voice_profile is set to the
+    profile actually used.
     """
     settings, store = deps.settings, deps.store
     persona = (await store.get_persona(call.persona_id) if call.persona_id else None) \
@@ -214,6 +262,29 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, None)
     states = prompt_states(deps.ha.all_states(), settings, scope)
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
+    fallback = _fallback_for(settings, profile)
+    link = _Link()
+    call.voice_profile = profile.name
+    reason = await _attempt(websocket, call, deps, scope, profile, prompt, link, can_retry=fallback is not None)
+    if reason == _RETRY:
+        if websocket.client_state != WebSocketState.CONNECTED:
+            reason = "dropped"
+        else:
+            log.warning("voice profile %r failed before the AI spoke on call %s: fallback to %r",
+                        profile.name, call.call_id, fallback.name)
+            call.voice_profile = fallback.name
+            reason = await _attempt(websocket, call, deps, scope, fallback, prompt, link, can_retry=False)
+    if websocket.client_state == WebSocketState.CONNECTED \
+            and websocket.application_state != WebSocketState.DISCONNECTED:
+        # Not cancelled on timeout: the close may not respond to it (as in Pipecat's own close).
+        await asyncio.wait({asyncio.create_task(websocket.close())}, timeout=WS_CLOSE_TIMEOUT)
+    return reason
+
+
+async def _attempt(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
+                   profile: VoiceProfile, prompt: str, link: _Link, can_retry: bool) -> str:
+    """One profile's pipeline on the call socket, to its end; _RETRY only when can_retry."""
+    settings = deps.settings
     try:
         stack = deps.llm_factory(profile, settings, prompt)
         if not isinstance(stack, voice.Realtime | voice.Cascaded):
@@ -224,11 +295,12 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
                        else deps.transcriber_factory(profile, settings))
         if stack.kind == "cascaded" and profile.llm_base_url:
             await voice.probe_llm(profile.llm_base_url)  # fail before "ready", not mid-call
-        worker, state = _build(websocket, call, deps, scope, stack, transcriber)
+        worker, state = _build(_AttemptSocket(websocket), call, deps, scope, stack, transcriber, link, can_retry)
     except Exception:
-        log.exception("voice LLM unavailable for call %s", call.call_id)
+        log.exception("voice profile %r unavailable for call %s", profile.name, call.call_id)
+        if can_retry:
+            return _RETRY
         await websocket.send_json({"type": "hangup", "reason": "ai_unavailable"})
-        await websocket.close()
         return "failed"
 
     runner = WorkerRunner(handle_sigint=False)
@@ -239,6 +311,7 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         for t in (state.ending, state.watchdog, state.feeder):
             if t and not t.done():
                 t.cancel()
+        link.muted = state.app_input.muted
     return state.end_reason or "dropped"
 
 
@@ -254,10 +327,12 @@ class _CallState:
     ending: asyncio.Task | None = None
     watchdog: asyncio.Task | None = None
     feeder: asyncio.Task | None = None
+    app_input: _AppInput | None = None
 
 
-def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope, stack: voice.VoiceStack,
-           transcriber: ConfirmationTranscriber | None) -> tuple[PipelineWorker, _CallState]:
+def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallScope, stack: voice.VoiceStack,
+           transcriber: ConfirmationTranscriber | None, link: _Link,
+           can_retry: bool) -> tuple[PipelineWorker, _CallState]:
     """The call pipeline and its handlers; raises if any part cannot be set up.
 
     Without a transcriber the gate is fed by the OpenAI item ledger. With one, it is fed
@@ -288,6 +363,10 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
     async def finish(reason: str, hangup: str | None = None, graceful: bool = False):
         if state.end_reason:
             return
+        if reason == "failed" and can_retry and not first_turn.is_set():
+            # No hangup: the fallback profile takes over the same socket, unseen by the app.
+            reason, hangup = _RETRY, None
+            websocket.detached = True
         state.end_reason = reason
         if hangup:
             await send({"type": "hangup", "reason": hangup})
@@ -305,7 +384,10 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
             await finish("failed", "ai_unavailable")
 
     async def on_app_hangup(reason):
-        await finish(reason if reason in APP_HANGUP_REASONS else "user")
+        reason = reason if reason in APP_HANGUP_REASONS else "user"
+        if state.end_reason == _RETRY:
+            state.end_reason = reason  # the app hung up while this attempt was being torn down
+        await finish(reason)
 
     async def on_action(ev: ActionEvent):
         await store.add_action(call.call_id, ev.service, ev.entity_id, ev.status, ev.message)
@@ -339,7 +421,7 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()))
     transport = FastAPIWebsocketTransport(websocket, FastAPIWebsocketParams(
         audio_in_enabled=True, audio_out_enabled=True, serializer=HACallSerializer()))
-    app_input = _AppInput(on_app_hangup)
+    app_input = state.app_input = _AppInput(on_app_hangup, muted=link.muted)
     if cascaded:
         # The user aggregator's local VAD turns drive the STT segments and barge-in: a turn
         # start broadcasts an interruption that stops the TTS, and the serializer sends
@@ -359,11 +441,13 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
 
     @transport.event_handler("on_client_connected")
     async def _connected(_transport, _ws):
-        await worker.queue_frames([
-            message_frame({"type": "ready", "call_id": call.call_id,
-                           "in_sample_rate": 16000, "out_sample_rate": 24000}),
-            LLMRunFrame(),  # the AI speaks first
-        ])
+        if not link.ready_sent:  # once per call: a fallback attempt does not repeat it
+            link.ready_sent = True
+            # Sent directly, so a failure right after start cannot drop it: no other output yet.
+            await websocket.send_text(json.dumps({"type": "ready", "call_id": call.call_id,
+                                                  "in_sample_rate": 16000, "out_sample_rate": 24000},
+                                                 separators=(",", ":")))
+        await worker.queue_frame(LLMRunFrame())  # the AI speaks first
         state.watchdog = asyncio.create_task(ready_watchdog())
 
     @transport.event_handler("on_client_disconnected")

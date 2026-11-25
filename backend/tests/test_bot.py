@@ -88,7 +88,7 @@ SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.
 
 
 def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0,
-        settings=None, transcriber_factory=None, wrap=None):
+        settings=None, transcriber_factory=None, wrap=None, call=None):
     """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps).
 
     `wrap(llm)` turns the scripted LLM into the stack the factory returns (e.g. a Cascaded).
@@ -107,7 +107,7 @@ def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, r
     async def ws(websocket: WebSocket):
         await websocket.accept()
         try:
-            reasons.append(await run_call(websocket, make_call(), deps, scope))
+            reasons.append(await run_call(websocket, call or make_call(), deps, scope))
         finally:
             done.set()
 
@@ -674,3 +674,131 @@ def test_error_before_first_turn_ends_call():
         msgs, reason = run_with_tts_error({}, ai=ai)
         assert {"type": "hangup", "reason": "ai_unavailable"} in msgs, ai
         assert reason == "failed", ai
+
+
+# --- fallback voice profile ---------------------------------------------------
+
+def fallback_settings(fallback="std", openai_key="sk-test"):
+    return Settings(pairing_code="12345678", google_api_key="g-test", openai_api_key=openai_key,
+                    voice_profiles=[VoiceProfile(name="gem", type="gemini_live"),
+                                    VoiceProfile(name="std", type="openai_realtime")],
+                    default_voice_profile="gem", fallback_voice_profile=fallback, ha_url="ws://ha", ha_token="t")
+
+
+def by_profile(scripts):
+    """Factory: one scripted LLM per profile name (a None script raises like a refused key)."""
+    built = []
+
+    def factory(profile, settings, prompt):
+        built.append(profile.name)
+        if scripts[profile.name] is None:
+            raise RuntimeError(f"{profile.name} unavailable")
+        return FakeRealtimeLLM(scripts[profile.name])
+
+    return factory, built
+
+
+async def quota_error(llm):
+    await llm.push_error("Error: 429 RESOURCE_EXHAUSTED quota exceeded")
+
+
+async def greet_and_end(llm):
+    await llm.say("Ciao Dario")
+    await llm.call("end_call")
+
+
+def test_gemini_quota_error_uses_fallback(caplog):
+    factory, built = by_profile({"gem": quota_error, "std": greet_and_end})
+    call = make_call()
+    with caplog.at_level("WARNING"):
+        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), call=call,
+                                 transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["gem", "std"]
+    assert [m["type"] for m in msgs].count("ready") == 1 and msgs[0]["type"] == "ready"
+    assert {"type": "hangup", "reason": "ai_unavailable"} not in msgs  # the app never saw the failure
+    assert {"type": "transcript", "role": "assistant", "text": "Ciao Dario", "final": True} in msgs
+    assert msgs[-1] == {"type": "hangup", "reason": "completed"}
+    assert reason == "completed" and call.voice_profile == "std"
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "fallback" in r.getMessage()]
+    assert len(warned) == 1 and "'gem'" in warned[0] and "'std'" in warned[0]
+    assert not any("g-test" in r.getMessage() or "sk-test" in r.getMessage() for r in caplog.records)
+
+
+def test_build_failure_and_ready_timeout_use_fallback():
+    for scripts, ready in (({"gem": None, "std": greet_and_end}, 15.0),     # factory refuses
+                           ({"gem": lambda llm: asyncio.sleep(0), "std": greet_and_end}, 0.5)):  # never speaks
+        factory, built = by_profile(scripts)
+        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), ready=ready,
+                                 transcriber_factory=lambda p, s: ScriptedTranscriber())
+        assert built == ["gem", "std"]
+        assert [m["type"] for m in msgs].count("ready") == 1 and msgs[0]["type"] == "ready"
+        assert msgs[-1] == {"type": "hangup", "reason": "completed"} and reason == "completed"
+
+
+def test_no_fallback_hangs_up_ai_unavailable():
+    for fallback, openai_key in ((None, "sk-test"),   # none configured
+                                 ("gem", "sk-test"),  # the profile that failed
+                                 ("std", "")):        # unavailable: no openai key
+        factory, built = by_profile({"gem": None, "std": greet_and_end})
+        call = make_call()
+        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(fallback, openai_key), call=call)
+        assert built == ["gem"], fallback
+        assert msgs == [{"type": "hangup", "reason": "ai_unavailable"}]
+        assert reason == "failed" and call.voice_profile == "gem"
+
+
+def test_fallback_used_only_once():
+    for scripts in ({"gem": quota_error, "std": quota_error}, {"gem": None, "std": None}):
+        factory, built = by_profile(scripts)
+        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(),
+                                 transcriber_factory=lambda p, s: ScriptedTranscriber())
+        assert built == ["gem", "std"]
+        assert [m["type"] for m in msgs].count("ready") <= 1
+        assert msgs[-1] == {"type": "hangup", "reason": "ai_unavailable"}
+        assert [m["type"] for m in msgs].count("hangup") == 1
+        assert reason == "failed"
+
+
+def test_error_after_ai_spoke_has_no_fallback():
+    async def speak_then_fail(llm):
+        await llm.say("Ciao Dario")
+        await llm.push_error("Error: connection lost")
+
+    factory, built = by_profile({"gem": speak_then_fail, "std": greet_and_end})
+    msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(),
+                             transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["gem"]
+    assert msgs[-1] == {"type": "hangup", "reason": "ai_unavailable"} and reason == "failed"
+
+
+def test_fallback_keeps_app_mute(monkeypatch):
+    apps = []
+
+    class RecordingAppInput(bot._AppInput):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            apps.append(self)
+
+    monkeypatch.setattr(bot, "_AppInput", RecordingAppInput)
+
+    async def fail_after_mute(llm):
+        async with asyncio.timeout(5):
+            while not apps[0].muted:
+                await asyncio.sleep(0.01)
+        await quota_error(llm)
+
+    muted_on_fallback = []
+
+    async def check_then_end(llm):
+        muted_on_fallback.append(apps[1].muted)
+        await greet_and_end(llm)
+
+    def steps(ws_, msgs):
+        msgs.append(ws_.receive_json())
+        ws_.send_json({"type": "mute", "muted": True})
+
+    factory, built = by_profile({"gem": fail_after_mute, "std": check_then_end})
+    msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), client_steps=steps,
+                             transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["gem", "std"] and reason == "completed"
+    assert muted_on_fallback == [True]  # the app's mute survives the switch of profile
