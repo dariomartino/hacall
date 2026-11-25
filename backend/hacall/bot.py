@@ -49,7 +49,7 @@ READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fa
 READY_TIMEOUT_WITH_FALLBACK = 8.0  # shorter while a fallback profile can still take over
 WS_CLOSE_TIMEOUT = 0.5  # like Pipecat's: a dead peer must not hold up the end of the call
 AUDIO_CONFIRM_TIMEOUT = 6.0  # gate wait when answers are transcribed from turn audio (transcription included)
-PROMPT_ENTITIES_MAX = 60  # entity list in the prompt, so the model never guesses ids
+PROMPT_ENTITIES_MAX = 150  # entity list in the prompt, so the model never guesses ids
 # A text LLM needs a user message to answer (Anthropic rejects a system-only request).
 CALL_ANSWERED = "(Dario ha risposto alla chiamata.)"
 _RETRY = "retry"  # attempt end reason: it failed before the AI spoke, the fallback profile may take over
@@ -70,10 +70,17 @@ class Deps:
 
 
 def prompt_states(states: list[dict], settings: Settings, scope: CallScope) -> list[dict]:
-    """Scope entities first, then those in readable_domains or in an allowed service's domain; capped."""
-    domains = {d.strip().lower() for d in settings.readable_domains}         | {s.strip().lower().split(".", 1)[0] for s in settings.allowed_services}
+    """Scope entities first, then those in an allowed service's domain, then readable_domains; capped.
+
+    Actionable entities come before readable ones so many sensors cannot push them past the cap.
+    """
+    acting = {s.strip().lower().split(".", 1)[0] for s in settings.allowed_services}
+    reading = {d.strip().lower() for d in settings.readable_domains} - acting
     scoped = {e.strip().lower() for e in scope.entities}
-    picked = [s for s in states if s["entity_id"] in scoped]         + [s for s in states if s["entity_id"] not in scoped and s["entity_id"].split(".", 1)[0] in domains]
+    rest = [s for s in states if s["entity_id"] not in scoped]
+    picked = ([s for s in states if s["entity_id"] in scoped]
+              + [s for s in rest if s["entity_id"].split(".", 1)[0] in acting]
+              + [s for s in rest if s["entity_id"].split(".", 1)[0] in reading])
     return picked[:PROMPT_ENTITIES_MAX]
 
 

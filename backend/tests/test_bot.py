@@ -374,10 +374,18 @@ def test_prompt_states_scope_readable_and_service_domains():
     assert sorted(got) == ["cover.g", "light.a", "lock.porta"]
 
 
-def test_prompt_states_capped_at_60():
-    states = [_st(f"light.l{i}") for i in range(100)]
+def test_prompt_states_capped_at_150():
+    states = [_st(f"light.l{i}") for i in range(200)]
     settings = make_settings().model_copy(update={"readable_domains": ["light"]})
-    assert len(prompt_states(states, settings, CallScope(entities=[], allowed_actions=[]))) == 60
+    assert len(prompt_states(states, settings, CallScope(entities=[], allowed_actions=[]))) == 150
+
+
+def test_prompt_states_actionable_before_many_sensors():
+    states = [_st(f"sensor.s{i}") for i in range(200)] + [_st("light.studio")]
+    settings = make_settings().model_copy(update={"readable_domains": ["sensor"],
+                                                  "allowed_services": ["light.turn_off"]})
+    got = [s["entity_id"] for s in prompt_states(states, settings, CallScope(entities=[], allowed_actions=[]))]
+    assert got[0] == "light.studio" and len(got) == 150
 
 
 def test_prompt_lists_entities_with_name_and_forbids_suggesting_answer():
