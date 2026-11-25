@@ -24,19 +24,25 @@ class AlertActionReceiver : BroadcastReceiver() {
         // goAsync gives ~10 s: fail fast so the retry notice is posted in time.
         private val shortClient by lazy { sharedHttpClient.newBuilder().callTimeout(8, TimeUnit.SECONDS).build() }
 
-        /** Sends [action]; on success (or a request that is gone/closed) removes the notification, else shows the retry hint. */
+        /** Sends [action], then updates the notification as [respondOutcome] says. */
         suspend fun respond(context: Context, requestId: String, action: String) {
             val notifier = CallNotificationManager.getInstance(context)
-            try {
+            val outcome = try {
                 val prefs = HACallApp.userPreferences
                 val url = prefs.userSettingsFlow.first().backendUrl
                 BackendApi(url, prefs.deviceKey, shortClient).respond(requestId, action)
-                notifier.cancelRequest(requestId)
+                respondOutcome(action, null)
             } catch (e: BackendException) {
-                if (e.code == 404 || e.code == 409) notifier.cancelRequest(requestId) else notifier.showRespondFailed(requestId)
+                respondOutcome(action, e.code)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                notifier.showRespondFailed(requestId)
+                RespondOutcome.RETRY
+            }
+            when (outcome) {
+                RespondOutcome.CANCEL -> notifier.cancelRequest(requestId)
+                RespondOutcome.KEEP -> Unit
+                RespondOutcome.ALREADY_CLOSED -> notifier.showRequestClosed(requestId)
+                RespondOutcome.RETRY -> notifier.showRespondFailed(requestId)
             }
         }
     }
@@ -54,4 +60,14 @@ class AlertActionReceiver : BroadcastReceiver() {
             }
         }
     }
+}
+
+enum class RespondOutcome { CANCEL, KEEP, ALREADY_CLOSED, RETRY }
+
+/** [code]: HTTP error code, null on success. */
+fun respondOutcome(action: String, code: Int?): RespondOutcome = when (code) {
+    null -> if (action == "handle") RespondOutcome.KEEP else RespondOutcome.CANCEL // the result push already replaced the alert
+    409 -> if (action == "call" || action == "handle") RespondOutcome.ALREADY_CLOSED else RespondOutcome.CANCEL
+    404 -> RespondOutcome.CANCEL
+    else -> RespondOutcome.RETRY
 }

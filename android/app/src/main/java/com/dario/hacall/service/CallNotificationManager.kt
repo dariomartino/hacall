@@ -166,6 +166,17 @@ class CallNotificationManager private constructor(private val context: Context) 
         notificationManager?.notify(requestNotificationId(requestId), n)
     }
 
+    /** Replaces the alert: the request was already closed on the backend. */
+    fun showRequestClosed(requestId: String) {
+        val n = NotificationCompat.Builder(context, CHANNEL_ID_ALERTS_INFO)
+            .setSmallIcon(R.drawable.ic_call)
+            .setContentTitle("Già chiusa")
+            .setAutoCancel(true)
+            .setTimeoutAfter(10_000)
+            .build()
+        notificationManager?.notify(requestNotificationId(requestId), n)
+    }
+
     /** Separate id so the alert and its buttons stay available for a retry. */
     fun showRespondFailed(requestId: String) {
         val n = NotificationCompat.Builder(context, CHANNEL_ID_ALERTS)
