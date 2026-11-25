@@ -1,0 +1,67 @@
+"""In-house Piper HTTP TTS against a loopback fake Piper server (no network)."""
+import io
+import wave
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from pipecat.frames.frames import ErrorFrame, TTSAudioRawFrame, TTSSpeakFrame
+from pipecat.tests.utils import run_test
+
+from hacall.piper_tts import PiperHttpTTS
+
+PCM = b"\x01\x02" * 2205  # 0.1 s at 22.05 kHz, Piper's usual voice rate
+
+
+def wav(pcm: bytes, rate: int = 22050) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+async def fake_piper(status=200):
+    requests = []
+
+    async def synthesize(request):
+        requests.append(await request.json())
+        if status != 200:
+            return web.Response(status=status, text="voice not found")
+        return web.Response(body=wav(PCM), content_type="audio/wav")
+
+    app = web.Application()
+    app.router.add_post("/synthesize", synthesize)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    return server, requests
+
+
+async def test_piper_posts_text_and_voice_and_streams_wav_audio():
+    server, requests = await fake_piper()
+    try:
+        tts = PiperHttpTTS(base_url=str(server.make_url("/")), voice="it_IT-paola-medium")
+        down, _ = await run_test(tts, frames_to_send=[TTSSpeakFrame("Ciao Dario")])
+    finally:
+        await server.close()
+    assert requests == [{"text": "Ciao Dario", "voice": "it_IT-paola-medium"}]
+    audio = [f for f in down if isinstance(f, TTSAudioRawFrame)]
+    assert audio and {f.sample_rate for f in audio} == {tts.sample_rate} == {24000}
+    # Rate read from the WAV header (22.05 kHz), then resampled: 0.1 s at 24 kHz is 4800 bytes.
+    # Misread as 24 kHz it would stay 4410 bytes.
+    assert sum(len(f.audio) for f in audio) >= 4800
+
+
+async def test_piper_error_status_is_a_nonfatal_error():
+    server, _ = await fake_piper(status=500)
+    try:
+        tts = PiperHttpTTS(base_url=str(server.make_url("/")), voice="x")
+        down, up = await run_test(tts, frames_to_send=[TTSSpeakFrame("Ciao")])
+    finally:
+        await server.close()
+    errors = [f for f in up if isinstance(f, ErrorFrame)]
+    assert [e.error for e in errors if "500" in e.error] == ["Piper HTTP 500: voice not found"]
+    assert not any(e.fatal for e in errors)  # the other one is Pipecat's "completed with no audio"
+    assert tts.is_usable  # the next utterance is tried again
+    assert not any(isinstance(f, TTSAudioRawFrame) for f in down)

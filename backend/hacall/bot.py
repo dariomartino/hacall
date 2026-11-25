@@ -213,7 +213,6 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, None)
     states = prompt_states(deps.ha.all_states(), settings, scope)
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
-    stack = None
     try:
         stack = deps.llm_factory(profile, settings, prompt)
         if not isinstance(stack, voice.Realtime | voice.Cascaded):
@@ -227,7 +226,6 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         worker, state = _build(websocket, call, deps, scope, stack, transcriber)
     except Exception:
         log.exception("voice LLM unavailable for call %s", call.call_id)
-        await _close_stack(stack)
         await websocket.send_json({"type": "hangup", "reason": "ai_unavailable"})
         await websocket.close()
         return "failed"
@@ -240,13 +238,7 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         for t in (state.ending, state.watchdog, state.feeder):
             if t and not t.done():
                 t.cancel()
-        await _close_stack(stack)
     return state.end_reason or "dropped"
-
-
-async def _close_stack(stack: voice.VoiceStack | None) -> None:
-    if isinstance(stack, voice.Cascaded) and stack.http:
-        await stack.http.close()
 
 
 def _log_feeder_crash(task: asyncio.Task) -> None:
@@ -378,9 +370,15 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
 
     @worker.event_handler("on_pipeline_error")
     async def _error(_worker, frame):
-        if frame.processor in services:  # auth, quota, connection: the call cannot go on
-            log.error("voice service error on call %s: %s", call.call_id, frame.error)
-            await finish("failed", "ai_unavailable")
+        if frame.processor not in services:
+            return
+        # A cascaded STT/TTS recovers from some errors (Deepgram reconnects, one TTS utterance
+        # fails): the call goes on while the service stays usable and the AI has spoken.
+        if cascaded and not frame.fatal and frame.processor.is_usable and first_turn.is_set():
+            log.warning("recoverable voice service error on call %s: %s", call.call_id, frame.error)
+            return
+        log.error("voice service error on call %s: %s", call.call_id, frame.error)  # auth, quota, ...
+        await finish("failed", "ai_unavailable")
 
     @worker.event_handler("on_idle_timeout")
     async def _idle(_worker):

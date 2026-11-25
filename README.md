@@ -87,7 +87,7 @@ default_voice_profile: "marin"
 - `stt: google` non è supportato: lo STT Google di Pipecat richiede un service account Google Cloud, non funziona con la chiave AI Studio.
 - `tts: google` usa Gemini TTS con la `google_api_key` di AI Studio.
 - `tts: elevenlabs` richiede `tts_voice` (l'ID della voce ElevenLabs) e `tts: piper` richiede `tts_voice` (il nome del modello, ad esempio `it_IT-paola-medium`). Per `openai` e `google` `tts_voice` è facoltativo: se vuoto si usa la voce predefinita del servizio.
-- `tts_base_url` di Piper è l'URL a cui viene inviato il testo, così com'è: per il server HTTP di Piper è `http://<host>:5000/synthesize`.
+- `tts_base_url` di Piper è l'indirizzo del server HTTP di Piper (`python -m piper.http_server`), ad esempio `http://<host>:5000`: il testo viene inviato a `<tts_base_url>/synthesize`.
 - `llm: openai_compatible` senza `llm_base_url` usa OpenAI con `openai_api_key`. Con `llm_base_url` usa `llm_api_key` (o nessuna chiave, ad esempio per Ollama): la `openai_api_key` non viene mai inviata a un endpoint diverso da OpenAI.
 - Con `llm_base_url` impostato, prima di rispondere alla chiamata il backend verifica che l'endpoint risponda (`GET <llm_base_url>/models`, 5 s). Se non risponde la chiamata termina subito con "AI non disponibile".
 - `stt_model`, `llm_model`: facoltativi, se vuoti si usa il modello predefinito del servizio.
@@ -106,7 +106,7 @@ voice_profiles:
     llm_base_url: "http://ollama:11434/v1"
     llm_model: "llama3.1"
     tts: "piper"
-    tts_base_url: "http://piper:5000/synthesize"
+    tts_base_url: "http://piper:5000"
     tts_voice: "it_IT-paola-medium"
     language: "it"
 ```

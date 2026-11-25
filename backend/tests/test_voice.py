@@ -12,10 +12,10 @@ from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 from pipecat.services.openai.stt import OpenAISTTService
 from pipecat.services.openai.tts import OpenAITTSService
-from pipecat.services.piper.tts import PiperHttpTTSService
 from pipecat.transcriptions.language import Language
 
 from hacall import voice
+from hacall.piper_tts import PiperHttpTTS
 from hacall.settings import Settings, VoiceProfile
 from hacall.voice import Cascaded, Realtime, build_stack
 
@@ -68,12 +68,9 @@ def cascaded(**kw):
     return VoiceProfile(**{**base, **kw})
 
 
-async def build(profile, **settings_kw):
-    stack = build_stack(profile, make_settings(anthropic_api_key="a-test", deepgram_api_key="d-test",
-                                               elevenlabs_api_key="e-test", **settings_kw), "Sei Jarvis")
-    if stack.http:
-        await stack.http.close()
-    return stack
+def build(profile, **settings_kw):
+    return build_stack(profile, make_settings(anthropic_api_key="a-test", deepgram_api_key="d-test",
+                                              elevenlabs_api_key="e-test", **settings_kw), "Sei Jarvis")
 
 
 @pytest.mark.parametrize("component, profile_kw, cls, key, expect", [
@@ -96,10 +93,11 @@ async def build(profile, **settings_kw):
     ("tts", dict(tts="openai", tts_voice="nova"), OpenAITTSService, "sk-test", dict(voice="nova")),
     ("tts", dict(tts="google", tts_voice="Puck"), GeminiTTSService, "g-test",
      dict(voice="Puck", language="it-IT")),
-    ("tts", dict(tts="piper", tts_base_url="http://piper:5000"), PiperHttpTTSService, None, {}),
+    ("tts", dict(tts="piper", tts_base_url="http://piper:5000", tts_voice="it_IT-paola-medium"), PiperHttpTTS,
+     None, dict(voice="it_IT-paola-medium")),
 ])
-async def test_build_stack_cascaded_each_component(component, profile_kw, cls, key, expect):
-    stack = await build(cascaded(**profile_kw))
+def test_build_stack_cascaded_each_component(component, profile_kw, cls, key, expect):
+    stack = build(cascaded(**profile_kw))
     assert isinstance(stack, Cascaded) and stack.kind == "cascaded"
     svc = getattr(stack, component)
     assert type(svc) is cls
@@ -109,18 +107,15 @@ async def test_build_stack_cascaded_each_component(component, profile_kw, cls, k
         assert getattr(svc._settings, field) == value, field
 
 
-async def test_build_stack_cascaded_llm_base_url_and_piper():
-    stack = build_stack(cascaded(llm="openai_compatible", llm_base_url="http://ollama:11434/v1",
-                                 tts="piper", tts_base_url="http://piper:5000"), make_settings(), "p")
-    try:
-        assert str(stack.llm._client.base_url) == "http://ollama:11434/v1/"
-        assert stack.tts._base_url == "http://piper:5000" and stack.tts._session is stack.http
-    finally:
-        await stack.http.close()
+def test_build_stack_cascaded_llm_base_url_and_piper():
+    stack = build(cascaded(llm="openai_compatible", llm_base_url="http://ollama:11434/v1",
+                           tts="piper", tts_base_url="http://piper:5000/", tts_voice="v"))
+    assert str(stack.llm._client.base_url) == "http://ollama:11434/v1/"
+    assert stack.tts._url == "http://piper:5000/synthesize"
 
 
-async def test_cascaded_openai_key_never_sent_to_custom_base_url():
-    stack = await build(cascaded(llm="openai_compatible", llm_base_url="https://openrouter.ai/api/v1"))
+def test_cascaded_openai_key_never_sent_to_custom_base_url():
+    stack = build(cascaded(llm="openai_compatible", llm_base_url="https://openrouter.ai/api/v1"))
     assert key_of(stack.llm) == "none"
 
 

@@ -617,3 +617,50 @@ def test_cascaded_critical_action_uses_transcriber():
         assert {"type": "clear"} in msgs  # user speech interrupts the AI's audio
         assert reason == "completed"
         stt = FakeSTT()
+
+
+def run_with_tts_error(error_kw, before_first_turn=False):
+    """A cascaded call whose TTS reports one error; returns (messages, end_reason)."""
+    tts = PassThrough()
+
+    async def script(llm):
+        if not before_first_turn:
+            await llm.say("Ciao Dario")
+            # App audio passes only once the AI's first turn has started (same handler).
+            await llm._until(lambda: llm.audio_frames > 0)
+        await tts.push_error("Error: TTS request failed (status 429)", **error_kw)
+        await llm.say("Ecco")
+        await llm.call("end_call")
+
+    def speak_after_first_transcript(ws_, msgs):
+        while (m := ws_.receive())["type"] != "websocket.close":
+            if m.get("text"):
+                msgs.append(json.loads(m["text"]))
+                if msgs[-1]["type"] == "transcript" and len([x for x in msgs if x["type"] == "transcript"]) == 1:
+                    ws_.send_bytes(SPEECH)
+        return True
+
+    msgs, reason, _, _ = run(script, settings=cascaded_settings(),
+                             transcriber_factory=lambda p, s: ScriptedTranscriber(),
+                             client_steps=speak_after_first_transcript,
+                             wrap=lambda llm: Cascaded(FakeSTT(), llm, tts))
+    return msgs, reason
+
+
+def test_nonfatal_tts_error_after_first_turn_keeps_call():
+    msgs, reason = run_with_tts_error({})  # one failed utterance: the service is still usable
+    assert {"type": "hangup", "reason": "ai_unavailable"} not in msgs
+    assert reason == "completed"
+
+
+def test_fatal_or_unusable_error_ends_call():
+    # Pipecat's replacement for the deprecated fatal=True (which also cancels the pipeline itself).
+    msgs, reason = run_with_tts_error({"force_treat_as_permanent": True})
+    assert {"type": "hangup", "reason": "ai_unavailable"} in msgs
+    assert reason == "failed"
+
+
+def test_error_before_first_turn_ends_call():
+    msgs, reason = run_with_tts_error({}, before_first_turn=True)
+    assert {"type": "hangup", "reason": "ai_unavailable"} in msgs
+    assert reason == "failed"

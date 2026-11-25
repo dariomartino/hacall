@@ -143,7 +143,7 @@ def profile_problems(settings: Settings, p: VoiceProfile) -> list[str]:
                 out.append("piper richiede tts_base_url")
         else:
             need(p.tts)
-        # No default voice: ElevenLabs has none, and Pipecat sends Piper "voice": null.
+        # No default voice: ElevenLabs has none, and Piper's server rejects "voice": null.
         if p.tts in ("elevenlabs", "piper") and not p.tts_voice:
             out.append(f"{p.tts} richiede tts_voice")
     if p.type != "openai_realtime" and not (settings.google_api_key or settings.openai_api_key):

@@ -15,11 +15,11 @@ from pipecat.services.openai.realtime import events
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 from pipecat.services.openai.stt import OpenAISTTService
 from pipecat.services.openai.tts import OpenAITTSService
-from pipecat.services.piper.tts import PiperHttpTTSService
 from pipecat.services.stt_service import STTService
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 
+from hacall.piper_tts import PiperHttpTTS
 from hacall.settings import Settings, VoiceProfile
 
 
@@ -36,7 +36,6 @@ class Cascaded:
     stt: STTService
     llm: LLMService
     tts: TTSService
-    http: aiohttp.ClientSession | None = None  # owned by the stack (Piper): close when the call ends
     kind: ClassVar[Literal["cascaded"]] = "cascaded"
 
 
@@ -49,8 +48,7 @@ def build_stack(profile: VoiceProfile, settings: Settings, system_prompt: str) -
     if profile.type == "gemini_live":
         return Realtime(_gemini_live(profile, settings, system_prompt))
     if profile.type == "cascaded":
-        stt, llm = _stt(profile, settings), _llm(profile, settings, system_prompt)
-        return Cascaded(stt, llm, *_tts(profile, settings))  # last: nothing can raise after its session
+        return Cascaded(_stt(profile, settings), _llm(profile, settings, system_prompt), _tts(profile, settings))
     raise ValueError(f"unsupported voice profile type {profile.type!r}")
 
 
@@ -109,21 +107,19 @@ def _llm(p: VoiceProfile, settings: Settings, system_prompt: str) -> LLMService:
     raise ValueError(f"unsupported llm {p.llm!r}")
 
 
-def _tts(p: VoiceProfile, settings: Settings) -> tuple[TTSService, aiohttp.ClientSession | None]:
+def _tts(p: VoiceProfile, settings: Settings) -> TTSService:
     language = Language(p.language)
     if p.tts == "elevenlabs":
         return ElevenLabsTTSService(api_key=settings.elevenlabs_api_key, settings=ElevenLabsTTSService.Settings(
-            **_given(voice=p.tts_voice, language=language))), None
+            **_given(voice=p.tts_voice, language=language)))
     if p.tts == "openai":  # the voice sets the language: it follows the text
         return OpenAITTSService(api_key=settings.openai_api_key,
-                                settings=OpenAITTSService.Settings(**_given(voice=p.tts_voice))), None
+                                settings=OpenAITTSService.Settings(**_given(voice=p.tts_voice)))
     if p.tts == "google":  # Gemini API backend: works with an AI Studio key, no service account
         return GeminiTTSService(api_key=settings.google_api_key, settings=GeminiTTSService.Settings(
-            **_given(voice=p.tts_voice, language=language))), None
+            **_given(voice=p.tts_voice, language=language)))
     if p.tts == "piper":
-        http = aiohttp.ClientSession()
-        return PiperHttpTTSService(base_url=p.tts_base_url, aiohttp_session=http,
-                                   settings=PiperHttpTTSService.Settings(**_given(voice=p.tts_voice))), http
+        return PiperHttpTTS(base_url=p.tts_base_url, voice=p.tts_voice)
     raise ValueError(f"unsupported tts {p.tts!r}")
 
 

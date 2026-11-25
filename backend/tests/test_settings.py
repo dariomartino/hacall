@@ -112,7 +112,7 @@ def test_cascaded_requires_all_components(tmp_path):
              "llm_base_url": "http://ollama:11434/v1", "tts": "piper"}
     s = load_settings(write_options(tmp_path, voice_profiles=[local], default_voice_profile="c"), {})
     assert profile_problems(s, get_profile(s, None)) == ["piper richiede tts_base_url", "piper richiede tts_voice"]
-    local.update(tts_base_url="http://piper:5000/synthesize", tts_voice="it_IT-paola-medium")
+    local.update(tts_base_url="http://piper:5000", tts_voice="it_IT-paola-medium")
     s = load_settings(write_options(tmp_path, voice_profiles=[local], default_voice_profile="c"), {})
     assert profile_problems(s, get_profile(s, None)) == []
     s = load_settings(write_options(tmp_path, voice_profiles=[{**local, "llm_base_url": None,
