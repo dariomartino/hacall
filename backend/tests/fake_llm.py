@@ -8,6 +8,7 @@ from pipecat.frames.frames import (
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
     LLMServiceMetadataFrame,
     ProposedUserStartedSpeakingFrame,
     ProposedUserStoppedSpeakingFrame,
@@ -37,6 +38,7 @@ class FakeRealtimeLLM(FrameProcessor):
         self._stops = 0
         self.audio_frames = 0
         self.bot_started = 0
+        self.appended = []  # LLMMessagesAppendFrame messages that reached the LLM
         self._tick = asyncio.Event()
 
     def register_function(self, name, handler):
@@ -58,6 +60,8 @@ class FakeRealtimeLLM(FrameProcessor):
             self._stops += 1
         elif isinstance(frame, InputAudioRawFrame):
             self.audio_frames += 1
+        elif isinstance(frame, LLMMessagesAppendFrame):
+            self.appended += frame.messages
         elif isinstance(frame, BotStartedSpeakingFrame) and direction == UP:
             self.bot_started += 1
         self._tick.set()

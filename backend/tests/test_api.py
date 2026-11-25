@@ -12,6 +12,8 @@ from hacall import auth
 from hacall.api import create_app
 from hacall.bot import Deps
 from hacall.ha import HAClient
+from hacall.requests import CallRequest
+from hacall.tools import AllowedAction
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import Store
 from tests.fake_ha import TOKEN, FakeHA
@@ -452,3 +454,36 @@ def test_body_too_large_413(env):
                           headers={"Content-Type": "application/json"})
         assert (streamed.status_code, streamed.json()) == (413, {"detail": "too_large"})
         assert c.post("/api/pair", json={"code": CODE, "device_name": "x"}).status_code == 200
+
+
+def test_add_to_ringing_call_extends_context_and_scope(env):
+    prompts, reads = [], []
+
+    async def script(llm):
+        reads.append(await llm.call("get_state", entity_id="sensor.garage"))
+        await goodbye(llm)
+
+    def factory(profile, settings, prompt):
+        prompts.append(prompt)
+        return FakeRealtimeLLM(script)
+
+    env.llm_factory = factory
+    env.ha.add_state("sensor.garage", "open")
+    req = CallRequest(id="r2", title="Garage aperto", context="Il garage è aperto", level="urgente",
+                      dedupe_key="k", created_at=0, entities=["sensor.garage"],
+                      allowed_actions=[AllowedAction("cover.close_cover", "cover.garage")])
+    with client(env) as c:
+        h = pair(c)
+        call_id, token = start(c, h, env)
+        svc = c.app.state.calls
+        assert c.portal.call(svc.add_to_call, call_id, req) is True
+        assert "Nuova segnalazione: Garage aperto. Il garage è aperto" in get_call(c, h, call_id)["context"]
+        scope = svc._scopes[call_id]
+        assert "sensor.garage" in scope.entities
+        assert AllowedAction("cover.close_cover", "cover.garage") in scope.allowed_actions
+        with c.websocket_connect(f"/ws/call/{call_id}?token={token}") as ws:
+            read_until_close(ws)
+            wait_status(c, h, call_id, "completed")
+        assert "Il garage è aperto" in prompts[0]
+        assert "state" in reads[0]  # the request's entity joined the call's read scope
+        assert c.portal.call(svc.add_to_call, call_id, req) is False  # ended: neither ringing nor active

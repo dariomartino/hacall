@@ -16,6 +16,7 @@ from pipecat.frames.frames import (
     EndFrame,
     InputAudioRawFrame,
     InputTransportMessageFrame,
+    LLMMessagesAppendFrame,
     LLMRunFrame,
     TranscriptionFrame,
 )
@@ -323,6 +324,7 @@ async def _attempt(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         await runner.add_workers(worker)
         await runner.run()
     finally:
+        scope.inject = None  # a note arriving now waits in scope.notes for the fallback attempt
         for t in (state.ending, state.watchdog, state.feeder):
             if t and not t.done():
                 t.cancel()
@@ -443,11 +445,16 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
             await store.add_transcript(call.call_id, "user", text)
             await send({"type": "transcript", "role": "user", "text": text, "final": True})
 
+    async def inject(note: str):
+        # Text in the LLM context only: no audio, no transcript, so never a turn for the gate.
+        await worker.queue_frame(LLMMessagesAppendFrame([{"role": "user", "content": note}], run_llm=True))
+
     tools = register_ha_tools(llm, deps.ha, ToolPolicy(settings, scope), gate, on_action, on_end,
                               on_action_start)
     # Every service needs a user turn to speak first: Gemini Live sends nothing on an empty
     # context and waits for the user, a text LLM has nothing to answer.
-    context = LLMContext(messages=[{"role": "user", "content": CALL_ANSWERED}], tools=tools)
+    context = LLMContext(messages=[{"role": "user", "content": m} for m in (CALL_ANSWERED, *scope.notes)],
+                         tools=tools)
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()))
     transport = FastAPIWebsocketTransport(websocket, FastAPIWebsocketParams(
@@ -543,4 +550,5 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
     if recorder is not None:
         state.feeder = asyncio.create_task(feed_gate(gate, recorder, transcriber))
         state.feeder.add_done_callback(_log_feeder_crash)
+    scope.inject = inject
     return worker, state

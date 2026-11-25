@@ -9,9 +9,10 @@ from fastapi import WebSocket
 from hacall.auth import consume_call_token, new_call_token
 from hacall.bot import Deps, run_call
 from hacall.push import incoming_call_payload
+from hacall.requests import CallRequest
 from hacall.settings import get_profile
 from hacall.store import CallRecord
-from hacall.tools import AllowedAction, CallScope
+from hacall.tools import AllowedAction, CallScope, check_actions
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +83,27 @@ class CallService:
         for bad in await pusher.send_incoming_call(tokens, payload):
             await store.drop_fcm_token(bad)
         return call_id
+
+    async def add_to_call(self, call_id: str, request: CallRequest) -> bool:
+        """Merge a new request into the ringing or active call; False if it is neither.
+
+        Ringing: the stored context and the scope grow, run_call reads both at answer. Active:
+        the running bot also gets a note; its ToolPolicy shares the scope.
+        """
+        scope = self._scopes.get(call_id)
+        if scope is None:
+            return False
+        check_actions(request.allowed_actions)  # before any change: a bad action would fail the call
+        scope.entities += request.entities
+        scope.allowed_actions += request.allowed_actions
+        note = f"Nuova segnalazione: {request.title}. {request.context}"
+        call = await self.deps.store.get_call(call_id)
+        await self.deps.store.update_call(call_id, context="\n".join(filter(None, (call.context, note))))
+        if call_id not in self._timers:  # answered
+            scope.notes.append(f"({note})")
+            if scope.inject:
+                await scope.inject(f"({note})")
+        return True
 
     async def decline(self, call_id: str, reason: str) -> bool:
         """App declined a ringing call (reason "rejected" | "no_answer"); False if not ringing."""

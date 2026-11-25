@@ -31,11 +31,13 @@ from pipecat.tests.utils import run_test
 
 from tests.fake_llm import FakeRealtimeLLM
 from hacall import bot, voice
+from hacall.calls import CallService
+from hacall.requests import CallRequest
 from hacall.bot import Deps, _AppInput, _TranscriptTap, _TurnLedger, build_system_prompt, prompt_states, run_call
 from hacall.confirm_audio import TurnAudioRecorder
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import CallRecord, Persona
-from hacall.tools import AllowedAction, CallScope
+from hacall.tools import AllowedAction, CallScope, ConfirmationGate
 from hacall.voice import Cascaded, build_llm
 
 UP = FrameDirection.UPSTREAM
@@ -46,6 +48,7 @@ class FakeStore:
         self.personas = {p.id: p for p in personas}
         self.transcripts = []
         self.actions = []
+        self.calls = {}
 
     async def get_persona(self, persona_id):
         return self.personas.get(persona_id)
@@ -58,6 +61,13 @@ class FakeStore:
 
     async def add_action(self, call_id, service, entity_id, status, message):
         self.actions.append((call_id, service, entity_id, status))
+
+    async def get_call(self, call_id):
+        return self.calls.get(call_id)
+
+    async def update_call(self, call_id, **f):
+        for k, v in f.items():
+            setattr(self.calls[call_id], k, v)
 
 
 class FakeHA:
@@ -94,7 +104,7 @@ SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.
 
 
 def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0, ready_fb=8.0,
-        settings=None, transcriber_factory=None, wrap=None, call=None, ha=None):
+        settings=None, transcriber_factory=None, wrap=None, call=None, ha=None, on_deps=None):
     """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps).
 
     `wrap(llm)` turns the scripted LLM into the stack the factory returns (e.g. a Cascaded).
@@ -105,6 +115,8 @@ def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, r
                 idle_timeout_secs=idle, ready_timeout_secs=ready, ready_timeout_with_fallback_secs=ready_fb)
     if transcriber_factory:
         deps.transcriber_factory = transcriber_factory
+    if on_deps:
+        on_deps(deps)
     reasons = []
     done = threading.Event()
     app = FastAPI()
@@ -1037,3 +1049,82 @@ def test_action_in_flight_blocks_fallback(caplog):
     assert built == ["c"] and ha.calls == [("light", "turn_on", {"entity_id": "light.x"})]
     assert msgs[-1] == {"type": "hangup", "reason": "ai_unavailable"} and reason == "failed"
     assert any(r.levelname == "INFO" and "fallback" in r.getMessage() for r in caplog.records)
+
+
+
+def _request(title, context, entities=(), actions=()):
+    return CallRequest(id="r2", title=title, context=context, level="urgente", dedupe_key="k",
+                       created_at=0, entities=list(entities), allowed_actions=list(actions))
+
+
+def run_answered(script, scope, **kw):
+    """run() with a CallService holding c1 as its answered call; returns run()'s result + the service."""
+    box = {}
+
+    def on_deps(deps):
+        box["svc"] = svc = CallService(deps)
+        svc._active, svc._scopes["c1"] = "c1", scope
+        deps.store.calls["c1"] = make_call()
+
+    async def wrapped(llm):
+        await script(llm, box["svc"])
+
+    return (*run(wrapped, scope=scope, on_deps=on_deps, **kw), box["svc"])
+
+
+def test_add_to_active_call_injects_note_and_extends_policy():
+    scope = CallScope(entities=["lock.porta"], allowed_actions=[])
+    out = {}
+
+    async def script(llm, svc):
+        out["before"] = await llm.call("get_state", entity_id="sensor.garage")
+        req = _request("Garage aperto", "Il garage è aperto", ["sensor.garage"],
+                       [AllowedAction("switch.turn_off", "switch.garage")])
+        out["added"] = await svc.add_to_call("c1", req)
+        await llm._until(lambda: llm.appended)
+        out["after"] = await llm.call("get_state", entity_id="sensor.garage")
+        out["act"] = await llm.call("call_service", domain="switch", service="turn_off",
+                                    entity_id="switch.garage")
+        await llm.call("end_call")
+
+    _, reason, llm, deps, svc = run_answered(script, scope)
+    assert out["added"] is True
+    assert out["before"] == {"error": "not_allowed"} and "state" in out["after"]
+    assert out["act"] == {"status": "executed"}
+    assert deps.ha.calls == [("switch", "turn_off", {"entity_id": "switch.garage"})]
+    assert llm.appended == [{"role": "user", "content": "(Nuova segnalazione: Garage aperto. Il garage è aperto)"}]
+    assert "Il garage è aperto" in deps.store.calls["c1"].context
+    assert reason == "completed"
+    assert not [t for t in deps.store.transcripts if t[1] == "user"]  # the note is no user turn
+
+
+def test_injected_note_never_confirms_pending_action(monkeypatch):
+    monkeypatch.setattr(bot, "ConfirmationGate", lambda timeout=0.5: ConfirmationGate(timeout))
+    scope = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.unlock", "lock.porta")])
+    out = {}
+
+    async def script(llm, svc):
+        out["ask"] = await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
+        await svc.add_to_call("c1", _request("sì", "sì, confermo"))
+        await llm._until(lambda: llm.appended)
+        out["confirm"] = await llm.call("call_service", domain="lock", service="unlock",
+                                        entity_id="lock.porta", confirm=True)
+        await llm.call("end_call")
+
+    _, _, llm, deps, _ = run_answered(script, scope)
+    assert out["ask"]["status"] == "needs_confirmation"
+    assert out["confirm"] == {"status": "rejected", "reason": "not_confirmed"}
+    assert deps.ha.calls == []
+
+
+def test_add_to_call_rejects_target_keys_in_data():
+    svc = CallService(SimpleNamespace())
+    svc._scopes["c1"] = scope = CallScope(entities=[], allowed_actions=[])
+    req = _request("x", "y", actions=[AllowedAction("light.turn_on", "light.a", data={"area_id": "k"})])
+    with pytest.raises(ValueError):
+        asyncio.run(svc.add_to_call("c1", req))
+    assert scope.allowed_actions == []
+
+
+def test_add_to_unknown_call_is_false():
+    assert asyncio.run(CallService(SimpleNamespace()).add_to_call("nope", _request("x", "y"))) is False

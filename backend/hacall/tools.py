@@ -36,8 +36,18 @@ class AllowedAction:
 
 @dataclass
 class CallScope:
+    """What one call may read and do; shared by CallService and the call's live ToolPolicy."""
     entities: list[str]
     allowed_actions: list[AllowedAction]
+    # Notes for requests added after answer: an attempt starts with them, the live one also gets them queued.
+    notes: list[str] = field(default_factory=list)
+    inject: Callable[[str], Awaitable[None]] | None = None  # set by the running attempt
+
+
+def check_actions(actions: list[AllowedAction]) -> None:
+    for a in actions:
+        if (TARGET_KEYS - {"entity_id"}) & a.data.keys():
+            raise ValueError(f"allowed action {a.service} {a.entity_id} has target keys in data")
 
 
 @dataclass
@@ -135,14 +145,12 @@ class ToolPolicy:
         self._critical = norm(settings.critical_domains)
         self._allowed = norm(settings.allowed_services)
         self._readable = norm(settings.readable_domains)
-        self._entities = norm(scope.entities)
-        for a in scope.allowed_actions:
-            if (TARGET_KEYS - {"entity_id"}) & a.data.keys():
-                raise ValueError(f"allowed action {a.service} {a.entity_id} has target keys in data")
-        self._scope = scope
+        check_actions(scope.allowed_actions)
+        self._scope = scope  # live: requests added mid-call extend it (CallService.add_to_call)
 
     def can_read(self, entity_id: str) -> bool:
-        return entity_id in self._entities or entity_id.split(".", 1)[0] in self._readable
+        return (entity_id in {e.strip().lower() for e in self._scope.entities}
+                or entity_id.split(".", 1)[0] in self._readable)
 
     def _scope_action(self, domain: str, service: str, entity_id: str) -> AllowedAction | None:
         return next((a for a in self._scope.allowed_actions
