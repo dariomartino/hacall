@@ -487,3 +487,26 @@ def test_add_to_ringing_call_extends_context_and_scope(env):
         assert "Il garage è aperto" in prompts[0]
         assert "state" in reads[0]  # the request's entity joined the call's read scope
         assert c.portal.call(svc.add_to_call, call_id, req) is False  # ended: neither ringing nor active
+
+
+def test_respond_api_errors(env):
+    with client(env) as c:
+        h = pair(c)
+        assert c.post("/api/requests/x/respond", json={"action": "ignore"}).status_code == 401
+        assert c.post("/api/requests/nope/respond", json={"action": "ignore"}, headers=h).status_code == 404
+        assert c.post("/api/requests/nope/respond", json={"action": "bad"}, headers=h).status_code == 422
+        r = c.portal.call(c.app.state.escalation.submit, {"title": "T", "level": "info"}, None)
+        assert c.post(f"/api/requests/{r.id}/respond", json={"action": "ignore"}, headers=h).status_code == 409
+        r = c.post(f"/api/requests/{r.id}/respond", json={"action": "suppress"}, headers=h)
+        assert r.status_code == 200 and r.json() == {"status": "info_sent"}
+
+
+def test_requests_list_api(env):
+    with client(env) as c:
+        h = pair(c)
+        r = c.portal.call(c.app.state.escalation.submit, {"title": "T", "context": "why", "level": "normale"}, None)
+        out = c.get("/api/requests", headers=h).json()
+        assert len(out) == 1 and out[0]["id"] == r.id
+        assert set(out[0]) == {"id", "title", "context", "level", "status", "outcome", "created_at", "call_id"}
+        assert c.post(f"/api/requests/{r.id}/respond", json={"action": "ignore"}, headers=h).json() == {"status": "ignored"}
+        assert c.get("/api/requests", headers=h).json()[0]["outcome"] == "Ignorata"

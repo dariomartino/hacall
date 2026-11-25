@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from hacall import auth
 from hacall.bot import Deps
 from hacall.calls import NO_ANSWER_TIMEOUT, CallService
+from hacall.escalation import Escalation, Timings
 from hacall.ha import HAAuthError
 from hacall.settings import profile_problems
 from hacall.store import CallRecord, Device, Persona
@@ -43,6 +44,10 @@ class TestCallBody(BaseModel):
 
 class DeclineBody(BaseModel):
     reason: Literal["no_answer", "rejected"]
+
+
+class RespondBody(BaseModel):
+    action: Literal["call", "ignore", "handle", "suppress"]
 
 
 class PersonaBody(BaseModel):
@@ -89,6 +94,7 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
     async def lifespan(app: FastAPI):
         deps = await deps_factory()
         service = CallService(deps, no_answer_timeout)
+        escalation = Escalation(deps, service, Timings.from_settings(deps.settings))
         try:
             try:
                 await deps.ha.start()
@@ -97,9 +103,11 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
             await service.recover()
             if deps.pusher is None:
                 log.error("push unavailable: calls cannot ring the app")
-            app.state.deps, app.state.calls = deps, service
+            await escalation.start()
+            app.state.deps, app.state.calls, app.state.escalation = deps, service, escalation
             yield
         finally:
+            escalation.close()
             service.close()
             try:
                 await deps.ha.stop()
@@ -186,6 +194,24 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         return {**_public(call),
                 "transcript": [asdict(t) for t in await store.transcript(call_id)],
                 "actions": [asdict(a) for a in await store.actions(call_id)]}
+
+    @app.post("/api/requests/{request_id}/respond")
+    async def respond(request_id: str, body: RespondBody, dev: Dev, request: Request):
+        if body.action == "call" and request.app.state.deps.pusher is None:
+            raise HTTPException(503, "push_unavailable")
+        try:
+            r = await request.app.state.escalation.respond(request_id, body.action)
+        except KeyError:
+            raise HTTPException(404, "not_found")
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return {"status": r.status}
+
+    @app.get("/api/requests")
+    async def list_requests(dev: Dev, request: Request, limit: int = 50, offset: int = 0):
+        rs = await request.app.state.deps.store.list_requests(min(max(limit, 0), 200), max(offset, 0))
+        keys = ("id", "title", "context", "level", "status", "outcome", "created_at", "call_id")
+        return [{k: getattr(r, k) for k in keys} for r in rs]
 
     @app.websocket("/ws/call/{call_id}")
     async def call_ws(websocket: WebSocket, call_id: str, token: str = ""):

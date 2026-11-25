@@ -15,6 +15,10 @@ class Pusher(Protocol):
         """Send to each token; return tokens that are no longer valid."""
         ...
 
+    async def send_data(self, tokens: list[str], payload: dict[str, str]) -> list[str]:
+        """Generic high-priority data message; return tokens that are no longer valid."""
+        ...
+
 
 def incoming_call_payload(call_id, call_token, title, persona_id, level, now_ms) -> dict[str, str]:
     return {
@@ -56,6 +60,9 @@ class FirebasePusher:
             self._app = firebase_admin.get_app(APP_NAME)
 
     async def send_incoming_call(self, tokens: list[str], payload: dict[str, str]) -> list[str]:
+        return await self.send_data(tokens, payload)
+
+    async def send_data(self, tokens: list[str], payload: dict[str, str]) -> list[str]:
         invalid: list[str] = []
         for token in tokens:
             msg = messaging.Message(

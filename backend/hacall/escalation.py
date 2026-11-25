@@ -9,7 +9,7 @@ from typing import Literal
 
 from hacall.bot import Deps
 from hacall.calls import CallService
-from hacall.push import alert_cancel_payload, alert_payload, missed_payload
+from hacall.push import alert_cancel_payload, alert_payload, missed_payload, result_payload
 from hacall.requests import LEVEL_RANK, CallRequest, parse_request
 from hacall.tools import FORBIDDEN_DOMAINS
 
@@ -130,11 +130,28 @@ class Escalation:
         if r is None:
             raise KeyError(request_id)
         if action == "suppress":
-            raise NotImplementedError("suppress: R3")
+            async with self._lock:
+                await self.deps.store.add_suppression(r.dedupe_key)
+                if r.automation_id:
+                    await self._ha_call("automation.turn_off", r.automation_id, {})
+                if r.id in self._reqs:
+                    await self._close(r, "suppressed", "Non segnalare più")
+            return r
         if r.id not in self._reqs:
             raise ValueError("not_open")
         if action == "handle":
-            raise NotImplementedError("handle: R3")
+            async with self._lock:
+                if r.id not in self._reqs:
+                    raise ValueError("not_open")
+                done, failed = [], []
+                for a in eligible_actions(r, self.deps.settings):
+                    (done if await self._ha_call(a.service, a.entity_id, a.data) else failed).append(a.service)
+                text = "; ".join(filter(None, [f"Eseguito: {', '.join(done)}" if done else "",
+                                               f"Non riuscito: {', '.join(failed)}" if failed else ""]))
+                text = text or "Nessuna azione eseguibile"
+                await self._close(r, "auto_handled", text, silent=True)
+                await self._push(result_payload(r, text))
+            return r
         if action == "ignore":
             async with self._lock:
                 if r.id not in self._reqs:  # closed meanwhile (resolved, merged...)
@@ -253,13 +270,24 @@ class Escalation:
             setattr(r, k, v)
         await self.deps.store.update_request(r.id, **fields)
 
-    async def _close(self, r: CallRequest, status: str, outcome: str, missed: bool = False, **fields) -> None:
+    async def _ha_call(self, service: str, entity_id: str, data: dict) -> bool:
+        domain, _, name = service.partition(".")
+        try:
+            await self.deps.ha.call_service(domain, name, {**data, "entity_id": entity_id})
+            return True
+        except Exception:
+            log.exception("service %s on %s failed", service, entity_id)
+            return False
+
+    async def _close(self, r: CallRequest, status: str, outcome: str, missed: bool = False,
+                     silent: bool = False, **fields) -> None:
         self._cancel(r.id)
         for s in (self._due, self._forced, self._retried):
             s.discard(r.id)
         self._reqs.pop(r.id, None)
         await self._save(r, status=status, outcome=outcome, **fields)
-        await self._push(missed_payload(r) if missed else alert_cancel_payload(r.id))
+        if not silent:  # silent: a result push follows and replaces the alert
+            await self._push(missed_payload(r) if missed else alert_cancel_payload(r.id))
 
     async def _push(self, payload: dict[str, str]) -> None:
         pusher, store = self.deps.pusher, self.deps.store

@@ -49,3 +49,15 @@ def test_firebase_pusher_reports_unregistered(monkeypatch):
 def test_missing_credentials_file():
     with pytest.raises(FileNotFoundError):
         FirebasePusher("nope.json")
+
+
+def test_send_data_reports_invalid_tokens(monkeypatch):
+    fp = _pusher(monkeypatch)
+
+    def fake_send(msg, app=None):
+        if msg.token == "bad":
+            raise messaging.UnregisteredError("x", None, None)
+        return "id"
+
+    monkeypatch.setattr(messaging, "send", fake_send)
+    assert asyncio.run(fp.send_data(["ok", "bad"], {"type": "alert"})) == ["bad"]

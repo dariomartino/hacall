@@ -38,6 +38,7 @@ class FakeHA:
     def __init__(self):
         self.states: dict[str, dict] = {}
         self.events, self.state_cbs = [], []
+        self.services: list[tuple[str, str, dict]] = []
 
     def get_state(self, eid):
         return self.states.get(eid)
@@ -52,6 +53,9 @@ class FakeHA:
 
     def add_state_listener(self, cb):
         self.state_cbs.append(cb)
+
+    async def call_service(self, domain, service, data):
+        self.services.append((domain, service, data))
 
     def automation_for_context(self, ctx):
         return "automation.src" if ctx == "ctx" else None
@@ -426,3 +430,37 @@ async def test_ignore_after_resolve_is_not_open(env):
     with pytest.raises(ValueError, match="not_open"):
         await task
     assert types(e).count("alert_cancel") == 1
+
+
+ACTIONS = [{"service": "light.turn_off", "entity_id": "light.a", "auto_ok": True, "data": {"x": 1}},
+           {"service": "cover.close_cover", "entity_id": "cover.g", "auto_ok": True},
+           {"service": "switch.turn_off", "entity_id": "switch.s"}]
+
+
+async def test_handle_runs_only_auto_ok_non_critical(env):
+    e = await env()
+    r = await e.esc.submit({"title": "T", "allowed_actions": ACTIONS}, None)
+    await e.esc.respond(r.id, "handle")
+    assert e.ha.services == [("light", "turn_off", {"x": 1, "entity_id": "light.a"})]
+    got = await e.store.get_request(r.id)
+    assert got.status == "auto_handled" and got.outcome.startswith("Eseguito: light.turn_off")
+    assert types(e) == ["alert", "result"]
+    with pytest.raises(ValueError):
+        await e.esc.respond(r.id, "handle")
+
+
+async def test_alert_can_handle_flag(env):
+    e = await env()
+    await e.esc.submit({"title": "A", "allowed_actions": ACTIONS}, None)
+    await e.esc.submit({"title": "B", "allowed_actions": ACTIONS[2:]}, None)
+    assert [p["can_handle"] for _, p in e.pusher.data] == ["1", "0"]
+
+
+async def test_suppress_disables_source_automation(env):
+    e = await env()
+    r = await e.esc.submit({"title": "T", "dedupe_key": "k"}, "ctx")
+    await e.esc.respond(r.id, "suppress")
+    assert e.ha.services == [("automation", "turn_off", {"entity_id": "automation.src"})]
+    assert await status(e, r) == "suppressed" and await e.store.is_suppressed("k")
+    assert types(e) == ["alert", "alert_cancel"]
+    await e.esc.respond(r.id, "suppress")  # allowed on closed requests
