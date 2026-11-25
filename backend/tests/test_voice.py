@@ -165,7 +165,7 @@ class _FakeClient:
         self.models = self
         self._models, self._exc = models, exc
 
-    async def list(self):
+    async def list(self, config=None):
         if self._exc:
             raise self._exc
 

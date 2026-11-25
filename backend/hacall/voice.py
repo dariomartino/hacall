@@ -163,7 +163,7 @@ async def check_gemini_models(settings: Settings, client=None) -> None:
     try:
         client = client or genai.Client(api_key=settings.google_api_key)
         async with asyncio.timeout(MODEL_LIST_TIMEOUT):
-            models = [m async for m in await client.aio.models.list()]
+            models = [m async for m in await client.aio.models.list(config={"page_size": 1000})]
     except Exception as e:  # noqa: BLE001 - a diagnostic must not stop the add-on
         log.warning("cannot list Gemini models: %s: %.200s", type(e).__name__,
                     str(e).replace(settings.google_api_key, "***"))
