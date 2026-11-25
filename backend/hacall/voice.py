@@ -171,6 +171,10 @@ async def check_gemini_models(settings: Settings, client=None) -> None:
     short = lambda n: (n or "").removeprefix("models/")  # noqa: E731
     live = sorted(short(m.name) for m in models if "bidiGenerateContent" in (m.supported_actions or []))
     log.info("Gemini Live models available to this key: %s", ", ".join(live) or "none")
+    if not live:  # the listing may not advertise bidiGenerateContent: show likely candidates
+        cand = sorted(f"{short(m.name)} {m.supported_actions}" for m in models
+                      if any(k in short(m.name) for k in ("live", "audio")))
+        log.info("Gemini models named live/audio: %s", "; ".join(cand) or "none")
     wanted = {p.model or PIPECAT_LIVE_DEFAULT for p in settings.voice_profiles if p.type == "gemini_live"}
     for m in sorted(wanted):
         if short(m) not in live:
