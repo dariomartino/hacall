@@ -432,10 +432,9 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
 
     tools = register_ha_tools(llm, deps.ha, ToolPolicy(settings, scope), gate, on_action, on_end,
                               on_action_start)
-    # Realtime services take the prompt as their session instruction and speak first on
-    # their own; a text LLM gets it as system_instruction and needs a user message to answer.
-    context = LLMContext(messages=[{"role": "user", "content": CALL_ANSWERED}] if cascaded else None,
-                         tools=tools)
+    # Every service needs a user turn to speak first: Gemini Live sends nothing on an empty
+    # context and waits for the user, a text LLM has nothing to answer.
+    context = LLMContext(messages=[{"role": "user", "content": CALL_ANSWERED}], tools=tools)
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()))
     transport = FastAPIWebsocketTransport(websocket, FastAPIWebsocketParams(
