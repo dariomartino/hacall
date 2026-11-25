@@ -230,6 +230,92 @@ readable_domains:
 
 L'AI non deve mai suggerirti la parola da dire (per esempio "dimmi sì"): in vivavoce la sua stessa voce potrebbe tornare nel microfono e confermare da sola. Se lo fa, segnalalo. Sono conferme valide solo risposte brevi e nette ("sì", "sì, procedi", "confermo", "va bene, fallo", "ok"); domande, esitazioni ("sì, però dopo") o frasi più lunghe non confermano.
 
+## Regole: farsi chiamare da un'automazione
+
+Un'automazione può chiederti attenzione sparando l'evento `ha_voice_call_request`. L'add-on ti manda una notifica e, secondo il livello, ti chiama.
+
+Esempio: finestra della cucina aperta da più di 10 minuti con il riscaldamento acceso.
+
+```yaml
+alias: Finestra cucina aperta con riscaldamento
+trigger:
+  - platform: state
+    entity_id: binary_sensor.finestra_cucina_contact
+    to: "on"
+    for: "00:10:00"
+condition:
+  - condition: not
+    conditions:
+      - condition: state
+        entity_id: climate.termostato_cucina   # sostituisci con il tuo climate
+        state: "off"
+action:
+  - event: ha_voice_call_request
+    event_data:
+      title: "Finestra cucina aperta"
+      context: "La finestra della cucina è aperta da più di 10 minuti e il riscaldamento è acceso."
+      level: normale
+      entities:
+        - binary_sensor.finestra_cucina_contact
+        - climate.termostato_cucina
+      resolved_when:
+        - entity_id: binary_sensor.finestra_cucina_contact
+          state: "off"
+      allowed_actions:
+        - service: climate.turn_off
+          entity_id: climate.termostato_cucina
+          auto_ok: true
+```
+
+Campi di `event_data`:
+
+| Campo | Significato |
+|---|---|
+| `title` | Obbligatorio, max 120 caratteri |
+| `context` | Testo per l'AI, max 2000 caratteri (default vuoto) |
+| `level` | `info`, `normale` (default) o `urgente` |
+| `entities` | Entità rilevanti per la chiamata |
+| `allowed_actions` | Lista di `{service, entity_id, data?, auto_ok?}`: azioni consentite in più per questa richiesta. `auto_ok: true` le rende eseguibili dal pulsante "Gestisci tu" |
+| `resolved_when` | Lista di `{entity_id, state}`: quando **tutte** valgono la richiesta si risolve da sola (notifica rimossa, chiamata in attesa annullata; una chiamata già in corso non viene toccata) |
+| `voice_profile` | Profilo voce per la chiamata (facoltativo) |
+| `dedupe_key` | Default: l'entità dell'automazione, altrimenti `title`. Con una richiesta già aperta con la stessa chiave non ne parte un'altra: aggiorna il contesto e tiene il livello più alto |
+
+Un payload non valido non genera né notifica né chiamata: nel log dell'add-on c'è un WARNING con il campo sbagliato.
+
+### Livelli
+
+| Livello | Cosa succede |
+|---|---|
+| `info` | Solo notifica |
+| `normale` | Notifica; se non rispondi entro `normal_call_delay_min` parte la chiamata |
+| `urgente` | Chiamata subito, più la notifica; assorbe le richieste `normale` in attesa |
+
+Se la chiamata non viene risposta (non risposta o rifiutata) c'è un nuovo tentativo dopo `retry_delay_min`, poi una notifica persistente "Chiamata persa" con il pulsante "Richiama".
+
+### Ore di silenzio e nuove opzioni
+
+| Opzione | Default | Significato |
+|---|---|---|
+| `quiet_hours_start`, `quiet_hours_end` | `23:00`, `07:30` | Ora locale, la finestra può passare la mezzanotte. In questo periodo `normale` non chiama: la chiamata slitta alla fine. `urgente` chiama sempre, `info` non cambia |
+| `normal_call_delay_min` | 5 | Minuti prima della chiamata per un `normale` senza risposta |
+| `retry_delay_min` | 2 | Minuti prima del secondo tentativo |
+| `min_call_interval_min` | 30 | Al massimo una chiamata non urgente ogni tanti minuti; le richieste in eccesso aspettano e si uniscono alla chiamata successiva |
+
+Una sola chiamata alla volta: se una chiamata è già attiva la richiesta le viene passata come nota, se sta squillando viene aggiunta al suo contesto; più richieste `normale` scadute finiscono in un'unica chiamata.
+
+### Pulsanti della notifica
+
+| Pulsante | Effetto |
+|---|---|
+| Chiama | Chiama subito, anche nelle ore di silenzio |
+| Ignora | La richiesta passa a "ignorata" |
+| Gestisci tu | Esegue solo le azioni con `auto_ok: true` il cui dominio non è in `critical_domains` né tra quelli vietati. Nessuna AI coinvolta; poi arriva una notifica con l'esito |
+| Non segnalare più | Silenzia la `dedupe_key`; se l'automazione sorgente è nota la spegne (`automation.turn_off`) |
+
+### Cosa vede l'AI
+
+Le entità elencate all'AI sono quelle esposte ad Assist (Impostazioni → Assistenti vocali → Esponi); se non ne hai esposta nessuna, vale `allowed_services`/`readable_domains`. Le azioni restano comunque limitate ad `allowed_services` (più le `allowed_actions` della singola regola) e i domini critici chiedono sempre conferma vocale.
+
 ## Sviluppo
 
 ```
