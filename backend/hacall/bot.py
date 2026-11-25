@@ -29,6 +29,7 @@ from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPI
 from pipecat.workers.runner import WorkerRunner
 
 from hacall import voice
+from hacall.confirm_audio import ConfirmationTranscriber, TurnAudioRecorder, build_transcriber, feed_gate
 from hacall.ha import HAClient
 from hacall.push import Pusher
 from hacall.serializer import HACallSerializer, message_frame
@@ -42,6 +43,7 @@ APP_HANGUP_REASONS = frozenset({"user", "no_answer", "error"})
 END_CALL_WAIT = 10.0  # max wait for the goodbye to finish before hanging up
 TRANSCRIPT_TIMEOUT = 10.0  # a committed turn with no transcript by then counts as empty
 READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fails
+AUDIO_CONFIRM_TIMEOUT = 6.0  # gate wait when answers are transcribed from turn audio (transcription included)
 PROMPT_ENTITIES_MAX = 60  # entity list in the prompt, so the model never guesses ids
 
 
@@ -51,7 +53,9 @@ class Deps:
     store: Store
     ha: HAClient
     pusher: Pusher | None
-    llm_factory: Callable[[VoiceProfile, Settings, str], LLMService] = voice.build_llm
+    # A bare LLMService is taken as a realtime stack.
+    llm_factory: Callable[[VoiceProfile, Settings, str], voice.VoiceStack | LLMService] = voice.build_stack
+    transcriber_factory: Callable[[VoiceProfile, Settings], ConfirmationTranscriber] = build_transcriber
     idle_timeout_secs: float = 300.0  # no audio/speech activity this long ends the call
     ready_timeout_secs: float = READY_TIMEOUT
 
@@ -203,8 +207,16 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
     states = prompt_states(deps.ha.all_states(), settings, scope)
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
     try:
-        llm = deps.llm_factory(profile, settings, prompt)
-        worker, state = _build(websocket, call, deps, scope, llm)
+        stack = deps.llm_factory(profile, settings, prompt)
+        if not isinstance(stack, voice.Realtime | voice.Cascaded):
+            stack = voice.Realtime(stack)
+        if stack.kind != "realtime":
+            raise ValueError(f"unsupported voice stack {stack.kind!r}")
+        # OpenAI transcripts carry item ids the ledger ties to turns; other providers' cannot
+        # be tied to a turn, so their confirmations are transcribed from the turn's own audio.
+        transcriber = (None if profile.type == "openai_realtime"
+                       else deps.transcriber_factory(profile, settings))
+        worker, state = _build(websocket, call, deps, scope, stack.llm, transcriber)
     except Exception:
         log.exception("voice LLM unavailable for call %s", call.call_id)
         await websocket.send_json({"type": "hangup", "reason": "ai_unavailable"})
@@ -216,7 +228,7 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
     try:
         await runner.run()
     finally:
-        for t in (state.ending, state.watchdog):
+        for t in (state.ending, state.watchdog, state.feeder):
             if t and not t.done():
                 t.cancel()
     return state.end_reason or "dropped"
@@ -227,15 +239,27 @@ class _CallState:
     end_reason: str | None = None
     ending: asyncio.Task | None = None
     watchdog: asyncio.Task | None = None
+    feeder: asyncio.Task | None = None
 
 
-def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
-           llm: LLMService) -> tuple[PipelineWorker, _CallState]:
-    """The call pipeline and its handlers; raises if any part cannot be set up."""
+def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope, llm: LLMService,
+           transcriber: ConfirmationTranscriber | None) -> tuple[PipelineWorker, _CallState]:
+    """The call pipeline and its handlers; raises if any part cannot be set up.
+
+    Without a transcriber the gate is fed by the OpenAI item ledger. With one, it is fed
+    only by transcriptions of local turn audio (feed_gate); provider transcripts then
+    go to the UI and the history only.
+    """
     settings, store = deps.settings, deps.store
     state = _CallState()
-    gate = ConfirmationGate()
-    ledger = _TurnLedger(gate)
+    if transcriber is not None:
+        gate = ConfirmationGate(timeout=AUDIO_CONFIRM_TIMEOUT)
+        ledger = None
+        recorder = TurnAudioRecorder(on_turn_started=gate.on_user_started_speaking)
+    else:
+        gate = ConfirmationGate()
+        ledger = _TurnLedger(gate)
+        recorder = None
     assistant_idle = asyncio.Event()
     assistant_idle.set()
     first_turn = asyncio.Event()
@@ -282,7 +306,8 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
         state.ending = state.ending or asyncio.create_task(hang_up_after_goodbye())
 
     async def on_transcript(item_id: str | None, text: str):
-        ledger.transcript(item_id, text)
+        if ledger is not None:
+            ledger.transcript(item_id, text)
         if text := text.strip():
             await store.add_transcript(call.call_id, "user", text)
             await send({"type": "transcript", "role": "user", "text": text, "final": True})
@@ -297,6 +322,7 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
     worker = PipelineWorker(Pipeline([
         transport.input(),
         app_input,
+        *([recorder] if recorder is not None else []),
         aggregators.user(),
         _TranscriptTap(on_transcript),
         llm,
@@ -327,17 +353,18 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
     async def _idle(_worker):
         await finish("timeout", "timeout")
 
-    # Sync handlers: they run whole in their task's first step, so turns and items are
-    # recorded in the order Pipecat raised them.
-    @aggregators.user().event_handler("on_user_turn_started")
-    def _turn_started(_aggregator, _strategy):
-        ledger.turn_started()
+    if ledger is not None:
+        # Sync handlers: they run whole in their task's first step, so turns and items are
+        # recorded in the order Pipecat raised them.
+        @aggregators.user().event_handler("on_user_turn_started")
+        def _turn_started(_aggregator, _strategy):
+            ledger.turn_started()
 
-    @llm.event_handler("on_conversation_item_created")
-    def _item_created(_llm, item_id, item):
-        if item.type == "message" and item.role == "user" \
-                and any(c.type == "input_audio" for c in item.content or []):
-            ledger.item_added(item_id)
+        @llm.event_handler("on_conversation_item_created")
+        def _item_created(_llm, item_id, item):
+            if item.type == "message" and item.role == "user" \
+                    and any(c.type == "input_audio" for c in item.content or []):
+                ledger.item_added(item_id)
 
     @aggregators.assistant().event_handler("on_assistant_turn_started")
     def _assistant_started(_aggregator):
@@ -354,4 +381,6 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
             await send({"type": "transcript", "role": "assistant", "text": text, "final": True})
         assistant_idle.set()
 
+    if recorder is not None:
+        state.feeder = asyncio.create_task(feed_gate(gate, recorder, transcriber))
     return worker, state

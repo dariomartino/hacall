@@ -14,11 +14,14 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     TTSTextFrame,
 )
+from pipecat.frames.frames import TranscriptionFrame
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.utils.time import time_now_iso8601
 
 from pipecat.tests.utils import run_test
 
 from tests.fake_llm import FakeRealtimeLLM
+from hacall import bot
 from hacall.bot import Deps, _AppInput, _TurnLedger, build_system_prompt, prompt_states, run_call
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import CallRecord, Persona
@@ -77,12 +80,15 @@ def make_call():
 SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.unlock", "lock.porta")])
 
 
-def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0):
+def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0,
+        settings=None, transcriber_factory=None):
     """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps)."""
     llm = FakeRealtimeLLM(script)
-    deps = Deps(settings=make_settings(), store=FakeStore(), ha=FakeHA(), pusher=None,
+    deps = Deps(settings=settings or make_settings(), store=FakeStore(), ha=FakeHA(), pusher=None,
                 llm_factory=factory or (lambda profile, settings, prompt: llm), idle_timeout_secs=idle,
                 ready_timeout_secs=ready)
+    if transcriber_factory:
+        deps.transcriber_factory = transcriber_factory
     reasons = []
     done = threading.Event()
     app = FastAPI()
@@ -377,3 +383,80 @@ def test_run_call_prompt_lists_ha_entities():
 
     run(factory=capture)
     assert "- lock.porta — lock.porta — locked" in prompts[0]
+
+
+def gemini_settings():
+    return Settings(pairing_code="12345678", google_api_key="g-test",
+                    voice_profiles=[VoiceProfile(name="gemini", type="gemini_live")],
+                    default_voice_profile="gemini", ha_url="ws://ha", ha_token="t")
+
+
+class ScriptedTranscriber:
+    """Hears `heard` in order, one entry per transcribed turn (test-only)."""
+
+    def __init__(self, *heard):
+        self.heard = list(heard)
+        self.calls = 0
+
+    async def transcribe(self, pcm16_16k):
+        self.calls += 1
+        return self.heard.pop(0)
+
+
+async def provider_says(llm, text):
+    """A Gemini-style input transcript: no item id, not tied to any turn."""
+    await llm.push_frame(TranscriptionFrame(text, "", time_now_iso8601()), UP)
+
+
+def test_gemini_critical_action_confirmed_by_spoken_si():
+    async def script(llm):
+        await llm.user_turn()                      # the command: no request yet, never transcribed
+        await provider_says(llm, "apri la porta")
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
+        await llm.user_turn()                      # the answer
+        await provider_says(llm, "sì")
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta", confirm=True)
+        await llm.call("end_call")
+
+    t = ScriptedTranscriber("sì")
+    msgs, reason, llm, deps = run(script, settings=gemini_settings(), transcriber_factory=lambda p, s: t)
+    assert [r["status"] for r in llm.results[:2]] == ["needs_confirmation", "executed"]
+    assert deps.ha.calls == [("lock", "unlock", {"entity_id": "lock.porta"})]
+    assert t.calls == 1
+    assert {"type": "transcript", "role": "user", "text": "sì", "final": True} in msgs
+    assert ("c1", "user", "apri la porta") in deps.store.transcripts
+    assert reason == "completed"
+
+
+def test_gemini_provider_transcript_never_reaches_gate(monkeypatch):
+    monkeypatch.setattr(bot, "AUDIO_CONFIRM_TIMEOUT", 0.3)
+
+    async def no_answer_turn(llm):           # provider "sì", but no turn after the request
+        await llm.user_turn()
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
+        await provider_says(llm, "sì")
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta", confirm=True)
+        await llm.call("end_call")
+
+    async def answer_heard_as_no(llm):       # provider "sì", the turn's own audio says "no"
+        await llm.user_turn()
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
+        await llm.user_turn()
+        await provider_says(llm, "sì")
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta", confirm=True)
+        await llm.call("end_call")
+
+    for script, t in ((no_answer_turn, ScriptedTranscriber()), (answer_heard_as_no, ScriptedTranscriber("no"))):
+        msgs, _, llm, deps = run(script, settings=gemini_settings(), transcriber_factory=lambda p, s: t)
+        assert llm.results[1]["status"] == "rejected"  # "no" already dropped the request: no_pending
+        assert deps.ha.calls == []
+        assert {"type": "transcript", "role": "user", "text": "sì", "final": True} in msgs
+
+
+def test_gemini_transcriber_unavailable_fails_call():
+    def boom(profile, settings):
+        raise ValueError("no confirmation transcriber")
+
+    msgs, reason, _, _ = run(settings=gemini_settings(), transcriber_factory=boom)
+    assert msgs == [{"type": "hangup", "reason": "ai_unavailable"}]
+    assert reason == "failed"

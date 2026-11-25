@@ -101,6 +101,11 @@ class ConfirmationGate:
         if parse_confirmation_intent(text) is not Intent.AFFIRMATIVE:
             self._pending = None
 
+    def awaits_turn(self, seq: int) -> bool:
+        """Whether the turn with the seq-th speech start would decide the pending request."""
+        p = self._pending
+        return p is not None and p.text is None and seq > p.start_seq
+
     def request(self, action_key: str) -> None:
         self._pending = _Pending(action_key, self._start_seq)
 
