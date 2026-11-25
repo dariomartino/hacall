@@ -40,3 +40,9 @@ def test_parse_request_full():
                        "allowed_actions": [{"service": "light.turn_off", "entity_id": "light.x", "auto_ok": True}],
                        "resolved_when": [{"entity_id": "binary_sensor.d", "state": "off"}]}, None, 1.0)
     assert r.allowed_actions[0].auto_ok and r.resolved_when[0].state == "off" and r.entities == ["light.x"]
+
+
+def test_parse_request_rejects_unhashable_level():
+    for bad in ([], {}, ["urgente"]):
+        with pytest.raises(ValueError, match="^level"):
+            parse_request({"title": "t", "level": bad}, None, 1.0)

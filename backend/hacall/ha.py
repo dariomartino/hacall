@@ -36,6 +36,7 @@ class HAClient:
         self._event_listeners: list[tuple[str, Callable[[dict, str | None], Awaitable[None]]]] = []
         self._state_listeners: list[Callable[[str], None]] = []
         self._bg: set[asyncio.Task] = set()
+        self._subscribed: set[str] = set()  # event types subscribed on the current connection
 
     async def start(self) -> None:
         self._session = aiohttp.ClientSession()
@@ -67,6 +68,18 @@ class HAClient:
     def add_event_listener(self, event_type: str, cb: Callable[[dict, str | None], Awaitable[None]]) -> None:
         """cb(event_data, context_id); subscribed on every (re)connect."""
         self._event_listeners.append((event_type, cb))
+        if self.connected:
+            self._spawn(self._subscribe(event_type))
+
+    async def _subscribe(self, event_type: str) -> None:
+        if event_type in self._subscribed:
+            return
+        self._subscribed.add(event_type)
+        try:
+            await self._command({"type": "subscribe_events", "event_type": event_type})
+        except HAError:
+            self._subscribed.discard(event_type)  # not connected: _connect resubscribes
+            raise
 
     def add_state_listener(self, cb: Callable[[str], None]) -> None:
         self._state_listeners.append(cb)
@@ -143,8 +156,9 @@ class HAClient:
                 self.connected = True
                 # Subscribe first so no change is lost between get_states and subscribe.
                 await self._command({"type": "subscribe_events", "event_type": "state_changed"})
-                for et in {et for et, _ in self._event_listeners} - {"state_changed"}:
-                    await self._command({"type": "subscribe_events", "event_type": et})
+                self._subscribed = {"state_changed"}
+                for et in {et for et, _ in self._event_listeners}:
+                    await self._subscribe(et)
                 states = await self._command({"type": "get_states"})
                 # events that arrived while get_states was in flight are newer than the snapshot
                 self._states = {**{s["entity_id"]: s for s in states}, **self._states}

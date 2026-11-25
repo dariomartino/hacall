@@ -80,7 +80,7 @@ def _condition(c, i: int) -> Condition:
 def parse_request(data: dict, automation_id: str | None, now: float) -> CallRequest:
     title = _str(data.get("title"), "title", MAX_TITLE, required=True)
     level = data.get("level", "normale")
-    if level not in LEVEL_RANK:
+    if not isinstance(level, str) or level not in LEVEL_RANK:
         raise ValueError("level: must be info, normale or urgente")
     vp = data.get("voice_profile")
     if vp is not None:

@@ -25,11 +25,11 @@ CREATE TABLE actions (id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, service TEX
   entity_id TEXT, status TEXT NOT NULL, message TEXT, ts REAL NOT NULL);
 """
 SCHEMA_V2 = """
-CREATE TABLE requests (id TEXT PRIMARY KEY, title TEXT NOT NULL, context TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, title TEXT NOT NULL, context TEXT NOT NULL,
   level TEXT NOT NULL, dedupe_key TEXT NOT NULL, created_at REAL NOT NULL, entities TEXT NOT NULL,
   allowed_actions TEXT NOT NULL, resolved_when TEXT NOT NULL, voice_profile TEXT, automation_id TEXT,
   status TEXT NOT NULL, notified_at REAL, call_id TEXT, outcome TEXT);
-CREATE TABLE suppressions (dedupe_key TEXT PRIMARY KEY, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS suppressions (dedupe_key TEXT PRIMARY KEY, created_at REAL NOT NULL);
 """
 
 

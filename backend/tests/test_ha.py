@@ -135,3 +135,18 @@ async def test_ha_automation_for_context(client, fake_ha):
     client._states["automation.b"]["context"] = {"id": "ctx9"}
     assert client.automation_for_context("ctx9") == "automation.b"
     assert client.automation_for_context("nope") is None
+
+
+async def test_ha_event_listener_registered_while_connected(client, fake_ha):
+    got = []
+
+    async def cb(data, ctx):
+        got.append((data, ctx))
+
+    assert client.connected
+    client.add_event_listener("ha_voice_call_request", cb)
+    await wait_for(lambda: any(t == "ha_voice_call_request" for _, _, t in fake_ha._subs))
+    await fake_ha.fire("ha_voice_call_request", {"title": "x"}, "c1")
+    await wait_for(lambda: got)
+    assert got == [({"title": "x"}, "c1")]
+    assert [t for _, _, t in fake_ha._subs].count("ha_voice_call_request") == 1
