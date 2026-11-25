@@ -167,7 +167,8 @@ class ToolPolicy:
 
 def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationGate,
                       on_action: Callable[[ActionEvent], Awaitable[None]],
-                      on_end: Callable[[], Awaitable[None]]) -> ToolsSchema:
+                      on_end: Callable[[], Awaitable[None]],
+                      on_action_start: Callable[[], None] = lambda: None) -> ToolsSchema:
     async def get_state(params: FunctionCallParams):
         entity_id = params.arguments.get("entity_id")
         if isinstance(entity_id, str):
@@ -219,6 +220,7 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
             if not await gate.confirmed(key):
                 await reply({"status": "rejected", "reason": "not_confirmed"}, "rejected", "Non confermato")
                 return
+        on_action_start()  # from here HA may act, even if the call then fails or times out
         try:
             await ha.call_service(domain, service, policy.service_data(domain, service, entity_id, data))
         except HAError as e:

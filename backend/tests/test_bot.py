@@ -1,5 +1,6 @@
 """Bot wiring tests: a scripted fake realtime LLM (test-only) drives the real Pipecat pipeline."""
 import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -90,13 +91,13 @@ SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.
 
 
 def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0, ready_fb=8.0,
-        settings=None, transcriber_factory=None, wrap=None, call=None):
+        settings=None, transcriber_factory=None, wrap=None, call=None, ha=None):
     """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps).
 
     `wrap(llm)` turns the scripted LLM into the stack the factory returns (e.g. a Cascaded).
     """
     llm = FakeRealtimeLLM(script)
-    deps = Deps(settings=settings or make_settings(), store=FakeStore(), ha=FakeHA(), pusher=None,
+    deps = Deps(settings=settings or make_settings(), store=FakeStore(), ha=ha or FakeHA(), pusher=None,
                 llm_factory=factory or (lambda profile, settings, prompt: wrap(llm) if wrap else llm),
                 idle_timeout_secs=idle, ready_timeout_secs=ready, ready_timeout_with_fallback_secs=ready_fb)
     if transcriber_factory:
@@ -982,3 +983,40 @@ def test_text_without_audio_falls_back_on_ready_timeout():
     assert built == ["c", "std"] and reason == "completed"
     assert [m["text"] for m in msgs if m["type"] == "transcript"] == ["Sono il riserva"]
     assert [t for t in deps.store.transcripts if t[1] == "assistant"] == [("c1", "assistant", "Sono il riserva")]
+
+
+class SlowHA(FakeHA):
+    """HA that takes a while to answer a service call (test-only)."""
+
+    async def call_service(self, domain, service, data):
+        await super().call_service(domain, service, data)
+        await asyncio.sleep(0.5)
+
+
+def test_action_in_flight_blocks_fallback(caplog):
+    tts = PassThrough()
+
+    async def tts_error_during_action(llm):
+        await llm.say("Accendo la luce")
+        action = asyncio.create_task(
+            llm.call("call_service", domain="light", service="turn_on", entity_id="light.x"))
+        async with asyncio.timeout(5):
+            while not ha.calls:  # HA has the call, but has not answered yet
+                await asyncio.sleep(0.01)
+        await tts.push_error("Error: TTS request failed (status 429)")
+        with contextlib.suppress(BaseException):
+            await action
+
+    def factory(profile, settings, prompt):
+        built.append(profile.name)
+        if profile.name == "c":
+            return Cascaded(FakeSTT(), FakeRealtimeLLM(tts_error_during_action), tts)
+        return FakeRealtimeLLM(fallback_greets)
+
+    built, ha = [], SlowHA()
+    with caplog.at_level("INFO", logger="hacall.bot"):
+        msgs, reason, _, _ = run(factory=factory, settings=fallback_cascaded_settings(), scope=LIGHT_SCOPE, ha=ha,
+                                 transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["c"] and ha.calls == [("light", "turn_on", {"entity_id": "light.x"})]
+    assert msgs[-1] == {"type": "hangup", "reason": "ai_unavailable"} and reason == "failed"
+    assert any(r.levelname == "INFO" and "fallback" in r.getMessage() for r in caplog.records)

@@ -362,7 +362,7 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
     assistant_idle = asyncio.Event()
     assistant_idle.set()
     first_turn = asyncio.Event()
-    acted = False  # an HA action was executed in this attempt
+    acted = False  # an HA service call was sent in this attempt (it may have run)
     bot_audio_played = asyncio.Event()  # the app has heard the AI: a later STT/TTS hiccup is survivable
 
     async def send(msg: dict):
@@ -373,7 +373,9 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
             return
         # The fallback can take over only while the app has not heard this attempt's AI, and
         # never after an action ran: the fallback could run it a second time.
-        if reason == "failed" and can_retry and not bot_audio_played.is_set() and not acted:
+        if reason == "failed" and can_retry and not bot_audio_played.is_set() and acted:
+            log.info("no fallback for call %s: an action was already sent to Home Assistant", call.call_id)
+        elif reason == "failed" and can_retry and not bot_audio_played.is_set():
             # No hangup: the fallback profile takes over the same socket, unseen by the app.
             reason, hangup = _RETRY, None
             websocket.detached = True
@@ -401,9 +403,11 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
             state.end_reason = reason  # the app hung up while this attempt was being torn down
         await finish(reason)
 
-    async def on_action(ev: ActionEvent):
+    def on_action_start():
         nonlocal acted
-        acted = acted or ev.status == "executed"
+        acted = True
+
+    async def on_action(ev: ActionEvent):
         await store.add_action(call.call_id, ev.service, ev.entity_id, ev.status, ev.message)
         await send({"type": "action", "status": ev.status, "service": ev.service,
                     "entity_id": ev.entity_id, "message": ev.message})
@@ -426,7 +430,8 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
             await store.add_transcript(call.call_id, "user", text)
             await send({"type": "transcript", "role": "user", "text": text, "final": True})
 
-    tools = register_ha_tools(llm, deps.ha, ToolPolicy(settings, scope), gate, on_action, on_end)
+    tools = register_ha_tools(llm, deps.ha, ToolPolicy(settings, scope), gate, on_action, on_end,
+                              on_action_start)
     # Realtime services take the prompt as their session instruction and speak first on
     # their own; a text LLM gets it as system_instruction and needs a user message to answer.
     context = LLMContext(messages=[{"role": "user", "content": CALL_ANSWERED}] if cascaded else None,
