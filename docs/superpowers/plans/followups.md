@@ -1,4 +1,4 @@
-# Fase 1 — seguiti e decisioni
+# Seguiti e decisioni (Fase 1 e 2)
 
 Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere nelle fasi successive o dopo la prova sul telefono.
 
@@ -54,3 +54,28 @@ Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere n
 - Final: parked — C2 prompt_states may include non-readable allowed-service-domain entities / forbidden domains if configured — Ruling: real, deferred; operator-configured perimeter — cost if wrong: extra entity states sent to OpenAI.
 - Final: parked — C1 fillers ("sì per favore", "grazie mille", "…", "-") now AMBIGUOUS — Ruling: fail-closed by design — cost if wrong: AI re-asks "Confermi?".
 - Final: parked — HA friendly names unescaped in system prompt (prompt injection via entity names) — Ruling: deferred to phase 2 hardening — cost if wrong: a maliciously named entity could steer the model; gate still requires spoken sì.
+
+## Fase 2 — decisioni
+
+- Ruling: gate for gemini_live/cascaded uses one-shot transcription of the first post-request VAD turn audio (not provider transcripts) — Gemini transcripts have no ids and are sentence-split with timeout flush, so attribution can't be guaranteed — cost if wrong: ~1 s extra latency on confirmations, needs google/openai key for transcriber (free tier on Gemini).
+- Ruling: Dario chose Gemini Live free as default (2026-11-25) and asked to keep any system possible.
+- Ruling: fold V1 minors into V2 — normalize "" ⇒ None for all optional VoiceProfile str fields in validator (+test); README example default_voice_profile consistent with gemini — cost if wrong: none.
+- Ruling: fold V2 minors into V3 dispatch — ScriptedTranscriber returns "" for b"" (+assert bytes), recorder checks 16k mono, Gemini transcriber thinking_budget=0, feeder task done-callback log, add_workers inside try — cost if wrong: none.
+- Ruling: openai_compatible with llm_base_url uses llm_api_key or "none", never openai_api_key — avoids leaking OpenAI key to third-party endpoints — cost if wrong: user must set llm_api_key explicitly when pointing base_url at api.openai.com.
+- Ruling: replace pipecat piper extra (piper-tts GPL-3.0, ~34 MB, forced by module import) with in-house PiperHttpTTS — we only call an HTTP server — cost if wrong: ~60 lines of own code to maintain.
+- V3 fix1 DONE d5fa81b (232). Ruling: cascaded text-LLM non-fatal error also keeps call (turn lost, user can repeat) — cost if wrong: brief silence instead of hangup. Re-review ab2113242c79638a2.
+- Ruling: first-attempt ready timeout 8 s when a fallback is usable (15 s otherwise) — avoids ~30 s silence — cost if wrong: slow-but-working primary provider switched to fallback.
+- Ruling: any executed HA action in an attempt disables fallback for that call — prevents double execution of non-idempotent services — cost if wrong: rare call ends ai_unavailable instead of falling back.
+- Final: parked — confirm_model shared by Gemini/OpenAI transcribers; mismatch fails closed with clear log — Ruling: documented, split later — cost if wrong: all confirmations rejected until config fixed.
+- Final: parked — PIPECAT_LIVE_DEFAULT/confirm default constants duplicated, stale on pipecat upgrade — Ruling: deferred — cost if wrong: misleading diagnostic after upgrade.
+
+## Fase 2 — minori rimandati
+
+- Task V2: minor (deferred): pre-roll 0.5 s could include sub-threshold speech (strict parser mitigates); no live Gemini e2e (Task F2)
+- Task V3: minor (deferred): Gemini/Anthropic adapters with end_call empty properties unverified live (F2)
+- Task V3: minor (deferred): WAVE_FORMAT_EXTENSIBLE rejected; rate 0 not rejected
+- Task V4: minor (deferred): fallback LLM may connect briefly before an unread hangup cancels it (wasted quota)
+- Task V4: minor (deferred): on_action_start not exception-guarded; loose log assertion
+- Task V5: minor (deferred): dangling colon when error null in warning; persona editor guard UI-only
+- Final: parked — confirm_model shared by Gemini/OpenAI transcribers; mismatch fails closed with clear log — Ruling: documented, split later — cost if wrong: all confirmations rejected until config fixed.
+- Final: parked — PIPECAT_LIVE_DEFAULT/confirm default constants duplicated, stale on pipecat upgrade — Ruling: deferred — cost if wrong: misleading diagnostic after upgrade.
