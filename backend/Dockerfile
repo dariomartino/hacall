@@ -1,7 +1,6 @@
-ARG BUILD_FROM=python:3.12-slim-bookworm
 FROM ghcr.io/astral-sh/uv:0.13.4 AS uv
 
-FROM ${BUILD_FROM}
+FROM python:3.12-slim-bookworm
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_PROJECT_ENVIRONMENT=/app/.venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never PYTHONUNBUFFERED=1
