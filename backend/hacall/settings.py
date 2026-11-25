@@ -50,6 +50,7 @@ class Settings(BaseModel):
     anthropic_api_key: str = ""
     deepgram_api_key: str = ""
     elevenlabs_api_key: str = ""
+    confirm_model: str = ""  # spoken-confirmation transcriber model; "" = provider default
     voice_profiles: list[VoiceProfile]
     default_voice_profile: str
     fallback_voice_profile: str | None = None

@@ -18,6 +18,7 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 | `google_api_key` | Chiave API Google AI Studio, per i profili `gemini_live` (segreto) |
 | `openai_api_key` | Chiave API OpenAI (segreto, facoltativa) |
 | `anthropic_api_key`, `deepgram_api_key`, `elevenlabs_api_key` | Chiavi dei componenti dei profili `cascaded` (segreti, facoltative) |
+| `confirm_model` | Facoltativo: modello che trascrive la conferma vocale per `gemini_live` e `cascaded` (default `gemini-2.5-flash` con `google_api_key`, altrimenti `gpt-4o-mini-transcribe`) |
 | `voice_profiles` | Lista di profili voce, vedi "Scegliere la voce" |
 | `fallback_voice_profile` | Facoltativo: profilo di riserva, deve esistere in `voice_profiles` |
 | `default_voice_profile` | Nome del profilo usato di default (deve esistere in `voice_profiles`) |
@@ -128,7 +129,9 @@ voice_profiles:
     tts_voice: "<ID voce ElevenLabs>"
 ```
 
-Per i profili `gemini_live` e `cascaded` la conferma vocale usa una trascrizione separata: serve `google_api_key` oppure `openai_api_key`.
+Per i profili `gemini_live` e `cascaded` la conferma vocale usa una trascrizione separata: serve `google_api_key` oppure `openai_api_key`. Il modello si cambia con `confirm_model`.
+
+Modelli Gemini Live: all'avvio, con `google_api_key` impostata, il log elenca i modelli Live che la tua chiave può usare (riga `Gemini Live models available to this key: ...`) e segnala con un WARNING se il `model:` del profilo (o quello predefinito, se vuoto) o il `confirm_model` non è disponibile. Leggi quella riga e imposta `model:` di conseguenza.
 
 ## Firebase (notifiche push)
 

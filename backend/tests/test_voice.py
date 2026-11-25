@@ -1,5 +1,6 @@
 """Voice stack factory tests: services are built, never connected."""
 import asyncio
+import logging
 
 import pytest
 from pipecat.services.anthropic.llm import AnthropicLLMService
@@ -149,5 +150,65 @@ async def test_probe_llm_any_http_response_is_reachable():
 async def test_probe_llm_silent_endpoint_times_out(monkeypatch):
     monkeypatch.setattr(voice, "LLM_PROBE_TIMEOUT", 0.1)
     async with _Server(None) as url:
-        with pytest.raises(TimeoutError):
+        with pytest.raises(ConnectionError, match="TimeoutError"):
             await voice.probe_llm(url)
+
+
+class _Model:
+    def __init__(self, name, actions):
+        self.name, self.supported_actions = name, actions
+
+
+class _FakeClient:
+    def __init__(self, models=(), exc=None):
+        self.aio = self
+        self.models = self
+        self._models, self._exc = models, exc
+
+    async def list(self):
+        if self._exc:
+            raise self._exc
+
+        async def gen():
+            for m in self._models:
+                yield m
+        return gen()
+
+
+LIVE = _Model("models/gemini-live-x", ["bidiGenerateContent"])
+FLASH = _Model("models/gemini-2.5-flash", ["generateContent"])
+
+
+async def test_gemini_model_check_ok(caplog):
+    s = make_settings()
+    s.voice_profiles[0].model = "gemini-live-x"
+    with caplog.at_level(logging.INFO, logger="hacall.voice"):
+        await voice.check_gemini_models(s, _FakeClient([LIVE, FLASH]))
+    assert [r.levelno for r in caplog.records] == [logging.INFO]
+    assert "gemini-live-x" in caplog.text and "g-test" not in caplog.text
+
+
+async def test_gemini_model_check_warns_on_missing_models(caplog):
+    s = make_settings()  # empty model: Pipecat's default; confirm model default
+    with caplog.at_level(logging.INFO, logger="hacall.voice"):
+        await voice.check_gemini_models(s, _FakeClient([LIVE]))
+    warns = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 2 and "gemini-3.8-live" in warns[0] and "gemini-2.5-flash" in warns[1]
+
+
+async def test_gemini_model_check_is_nonfatal_and_skips_without_key(caplog):
+    with caplog.at_level(logging.INFO, logger="hacall.voice"):
+        await voice.check_gemini_models(make_settings(), _FakeClient(exc=RuntimeError("boom g-test")))
+        await voice.check_gemini_models(make_settings().model_copy(update={"google_api_key": ""}), _FakeClient(exc=AssertionError))
+    assert "RuntimeError" in caplog.text and [r.levelno for r in caplog.records] == [logging.WARNING]
+
+
+def test_redact_url():
+    assert voice.redact_url("http://u:pw@host:11434/v1?key=s#f") == "http://host:11434/v1"
+
+
+async def test_probe_failure_message_hides_credentials():
+    with pytest.raises(ConnectionError) as e:
+        await voice.probe_llm("http://u:pw@127.0.0.1:1/v1?key=secret")
+    assert "pw" not in str(e.value) and "secret" not in str(e.value) and "127.0.0.1:1/v1" in str(e.value)
+    assert e.value.__cause__ is None and e.value.__suppress_context__

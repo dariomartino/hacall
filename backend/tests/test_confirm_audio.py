@@ -1,6 +1,7 @@
 """Provider-independent confirmation: turn audio recorder, transcribers, gate feed (no network)."""
 import asyncio
 import io
+import logging
 import wave
 from types import SimpleNamespace
 
@@ -185,3 +186,22 @@ def test_transcriber_selection():
         build_transcriber(gemini, settings(openai_api_key="o"))
     with pytest.raises(ValueError):
         build_transcriber(cascaded, settings())
+
+
+def test_confirm_model_setting_overrides_defaults():
+    g = build_transcriber(VoiceProfile(name="g", type="gemini_live"), settings(google_api_key="g"))
+    assert g._model == "gemini-2.5-flash"
+    g = build_transcriber(VoiceProfile(name="g", type="gemini_live"),
+                          settings(google_api_key="g", confirm_model="gemini-x"))
+    assert g._model == "gemini-x"
+    c = VoiceProfile(name="c", type="cascaded")
+    assert build_transcriber(c, settings(openai_api_key="o"))._model == "gpt-4o-mini-transcribe"
+    assert build_transcriber(c, settings(openai_api_key="o", confirm_model="m"))._model == "m"
+
+
+async def test_transcriber_failure_log_has_message_truncated(caplog):
+    err = RuntimeError("429 RESOURCE_EXHAUSTED " + "x" * 400)
+    with caplog.at_level(logging.WARNING, logger="hacall.confirm_audio"):
+        assert await confirm_audio._transcribe(FakeTranscriber({}, fail=err), b"a") == ""
+    msg = caplog.records[-1].getMessage()
+    assert "RuntimeError" in msg and "429 RESOURCE_EXHAUSTED" in msg and len(msg) < 400

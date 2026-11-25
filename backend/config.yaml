@@ -24,6 +24,7 @@ options:
   anthropic_api_key: ""
   deepgram_api_key: ""
   elevenlabs_api_key: ""
+  confirm_model: ""
   voice_profiles:
     - name: "gemini"
       type: "gemini_live"
@@ -47,6 +48,7 @@ schema:
   anthropic_api_key: password?
   deepgram_api_key: password?
   elevenlabs_api_key: password?
+  confirm_model: str?
   voice_profiles:
     - name: str
       type: list(openai_realtime|gemini_live|cascaded)

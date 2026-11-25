@@ -78,9 +78,9 @@ class OpenAITranscriber:
 def build_transcriber(profile: VoiceProfile, settings: Settings) -> ConfirmationTranscriber:
     """gemini_live: Gemini. cascaded: Gemini if google_api_key, else OpenAI."""
     if settings.google_api_key:
-        return GeminiTranscriber(settings.google_api_key)
+        return GeminiTranscriber(settings.google_api_key, settings.confirm_model or GEMINI_TRANSCRIBE_MODEL)
     if profile.type == "cascaded" and settings.openai_api_key:
-        return OpenAITranscriber(settings.openai_api_key)
+        return OpenAITranscriber(settings.openai_api_key, settings.confirm_model or OPENAI_TRANSCRIBE_MODEL)
     raise ValueError(f"no confirmation transcriber for voice profile {profile.name!r}")
 
 
@@ -158,7 +158,7 @@ async def _transcribe(transcriber: ConfirmationTranscriber, audio: bytes) -> str
         async with asyncio.timeout(TRANSCRIBE_TIMEOUT):
             text = await transcriber.transcribe(audio)
     except Exception as e:  # noqa: BLE001 - any failure must reject, not crash the feed
-        log.warning("confirmation transcription failed: %s", type(e).__name__)
+        log.warning("confirmation transcription failed: %s: %.300s", type(e).__name__, e)
         return ""
     log.debug("confirmation transcript: %r", text)
     return text

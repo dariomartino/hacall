@@ -157,6 +157,7 @@ def test_voice_profiles_reports_availability(env):
         assert body["default"] == "std"
         assert by["std"] == {"name": "std", "type": "openai_realtime", "model": "gpt-realtime",
                              "voice": "marin", "available": True, "error": None}
+        assert by["gem"]["model"] == "" and by["gem"]["voice"] == ""  # never null: the app's DTO is non-null
         assert by["gem"]["available"] is False and "google_api_key mancante" in by["gem"]["error"]
         assert by["casc"]["available"] is False and "deepgram_api_key mancante" in by["casc"]["error"]
         assert "SECRET-LLM" not in r.text and "llm_api_key" not in r.text and "sk-test" not in r.text

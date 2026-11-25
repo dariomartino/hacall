@@ -1,8 +1,12 @@
 """Voice stack factory: the speech services for one call, built from a voice profile."""
+import asyncio
+import logging
 from dataclasses import dataclass
 from typing import ClassVar, Literal
+from urllib.parse import urlsplit
 
 import aiohttp
+from google import genai
 from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.deepgram.stt import DeepgramSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
@@ -21,6 +25,11 @@ from pipecat.transcriptions.language import Language
 
 from hacall.piper_tts import PiperHttpTTS
 from hacall.settings import Settings, VoiceProfile
+
+log = logging.getLogger(__name__)
+PIPECAT_LIVE_DEFAULT = "gemini-3.8-live"  # GeminiLiveLLMService's default when the profile has no model
+GEMINI_CONFIRM_DEFAULT = "gemini-2.5-flash"  # == confirm_audio.GEMINI_TRANSCRIBE_MODEL
+MODEL_LIST_TIMEOUT = 10.0
 
 
 @dataclass
@@ -126,11 +135,46 @@ def _tts(p: VoiceProfile, settings: Settings) -> TTSService:
 LLM_PROBE_TIMEOUT = 5.0
 
 
+def redact_url(url: str) -> str:
+    """scheme://host:port/path: no userinfo, query or fragment."""
+    u = urlsplit(url)
+    return f"{u.scheme}://{u.hostname}{f':{u.port}' if u.port else ''}{u.path}"
+
+
 async def probe_llm(base_url: str) -> None:
     """Raises unless something answers HTTP at {base_url}/models; any status counts as reachable.
 
-    No credentials are sent: a 401 still proves the endpoint is up.
+    No credentials are sent: a 401 still proves the endpoint is up. The error names only
+    the redacted URL, since base_url may carry credentials and the failure gets logged.
     """
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=LLM_PROBE_TIMEOUT)) as http:
-        async with http.get(f"{base_url.rstrip('/')}/models"):
-            pass
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=LLM_PROBE_TIMEOUT)) as http:
+            async with http.get(f"{base_url.rstrip('/')}/models"):
+                pass
+    except Exception as e:
+        raise ConnectionError(f"LLM endpoint {redact_url(base_url)} unreachable: {type(e).__name__}") from None
+
+
+async def check_gemini_models(settings: Settings, client=None) -> None:
+    """Startup diagnostic, never raises: logs which Live models the Google key can use and
+    warns when a configured Live model or the confirmation model is not available to it."""
+    if not settings.google_api_key:
+        return
+    try:
+        client = client or genai.Client(api_key=settings.google_api_key)
+        async with asyncio.timeout(MODEL_LIST_TIMEOUT):
+            models = [m async for m in await client.aio.models.list()]
+    except Exception as e:  # noqa: BLE001 - a diagnostic must not stop the add-on
+        log.warning("cannot list Gemini models: %s: %.200s", type(e).__name__,
+                    str(e).replace(settings.google_api_key, "***"))
+        return
+    short = lambda n: (n or "").removeprefix("models/")  # noqa: E731
+    live = sorted(short(m.name) for m in models if "bidiGenerateContent" in (m.supported_actions or []))
+    log.info("Gemini Live models available to this key: %s", ", ".join(live) or "none")
+    wanted = {p.model or PIPECAT_LIVE_DEFAULT for p in settings.voice_profiles if p.type == "gemini_live"}
+    for m in sorted(wanted):
+        if short(m) not in live:
+            log.warning("Gemini Live model %r is not available to this key: set `model:` to one of the listed models", m)
+    confirm = settings.confirm_model or GEMINI_CONFIRM_DEFAULT
+    if short(confirm) not in {short(m.name) for m in models}:
+        log.warning("confirmation model %r is not available to this key: set `confirm_model`", confirm)

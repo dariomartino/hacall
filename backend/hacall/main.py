@@ -6,6 +6,7 @@ import sys
 from loguru import logger
 
 from hacall.api import create_app
+from hacall import voice
 from hacall.bot import Deps
 from hacall.ha import HAClient
 from hacall.push import FirebasePusher
@@ -37,6 +38,7 @@ for _name in ("uvicorn.error", "uvicorn.access"):
 async def build_deps() -> Deps:
     settings = load_settings()
     log.info("Codice di associazione app: %s", settings.pairing_code)
+    await voice.check_gemini_models(settings)
     store = await Store.open(settings.data_dir / "hacall.db")
     try:
         pusher = FirebasePusher(settings.firebase_credentials_path)

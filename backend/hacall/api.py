@@ -153,7 +153,7 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         profiles = []
         for p in s.voice_profiles:
             problems = profile_problems(s, p)
-            profiles.append({**p.model_dump(include={"name", "type", "model", "voice"}),
+            profiles.append({"name": p.name, "type": p.type, "model": p.model or "", "voice": p.voice or "",
                              "available": not problems, "error": "; ".join(problems) or None})
         return {"profiles": profiles, "default": s.default_voice_profile}
 
