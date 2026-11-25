@@ -1,6 +1,7 @@
 """Escalation: ha_voice_call_request -> notification -> call, by level, quiet hours, dedupe, anti-spam."""
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time as dtime, timedelta
@@ -60,7 +61,7 @@ class Escalation:
         self._bg: set[asyncio.Task] = set()
 
     def _ts(self) -> float:
-        return self._now().timestamp()
+        return time.time()  # wall clock; naive local now() is only for the quiet-hours window
 
     # lifecycle
     async def start(self) -> None:
@@ -136,6 +137,8 @@ class Escalation:
             raise NotImplementedError("handle: R3")
         if action == "ignore":
             async with self._lock:
+                if r.id not in self._reqs:  # closed meanwhile (resolved, merged...)
+                    raise ValueError("not_open")
                 await self._close(r, "ignored", "Ignorata")
             return r
         if r.status != "calling":
@@ -157,7 +160,6 @@ class Escalation:
                 r = self._reqs.get(rid)
                 if r is None or r.status != "calling":
                     continue
-                self._forced.discard(rid)
                 if status not in UNANSWERED:
                     await self._close(r, "handled", "Gestita in chiamata")
                 elif rid in self._retried:
@@ -181,10 +183,14 @@ class Escalation:
                     except ValueError as e:
                         log.warning("request %s not merged: %s", r.id, e)
                         merged = False
-                    if merged:
+                    if merged and active in self.calls._timers:  # ringing: follows the call's outcome
+                        self._cancel(r.id)
+                        self._due.discard(r.id)
+                        await self._save(r, status="calling", call_id=active)
+                    elif merged:
                         await self._close(r, "merged", "Aggiunta alla chiamata in corso", call_id=active)
                     elif r.id in self._due:
-                        await self._save(r, status="waiting")  # on_call_end dispatches again
+                        await self._hold(r)
                 return
             due = [r for r in pending if r.id in self._due]
             if not due:
@@ -223,7 +229,7 @@ class Escalation:
         except RuntimeError as e:
             if str(e) == "busy":  # the slot was taken meanwhile: wait for its end
                 for r in batch:
-                    await self._save(r, status="waiting")
+                    await self._hold(r)
                 return
             log.error("escalation call not possible: %s", e)
             for r in batch:
@@ -265,6 +271,12 @@ class Escalation:
                 await store.drop_fcm_token(bad)
         except Exception:
             log.exception("push %s failed", payload.get("type"))
+
+    async def _hold(self, r: CallRequest) -> None:
+        """Due but the slot is taken: on_call_end re-dispatches; the timer covers a call that never ends
+        (e.g. a start_call in flight that fails)."""
+        await self._save(r, status="waiting")
+        self._schedule(r.id, self.t.retry_delay)
 
     def _schedule(self, rid: str, delay: float) -> None:
         self._cancel(rid)

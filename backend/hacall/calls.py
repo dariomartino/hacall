@@ -102,6 +102,7 @@ class CallService:
         check_actions(request.allowed_actions)  # before any change: a bad action would fail the call
         scope.entities += request.entities
         scope.allowed_actions += request.allowed_actions
+        self._request_ids.setdefault(call_id, []).append(request.id)  # on_call_end reports it too
         note = f"Nuova segnalazione: {request.title}. {request.context}"
         call = await self.deps.store.get_call(call_id)
         await self.deps.store.update_call(call_id, context="\n".join(filter(None, (call.context, note))))

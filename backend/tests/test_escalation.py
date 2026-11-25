@@ -63,6 +63,8 @@ class FakeCalls:
         self.started: list[dict] = []
         self.added: list[tuple[str, str]] = []
         self.busy = False
+        self.refuse = False  # add_to_call refuses (call ending)
+        self._timers = {}  # call ids still ringing
         self.esc = None
 
     async def start_call(self, title, context, entities, allowed_actions, persona_id, voice_profile,
@@ -70,19 +72,25 @@ class FakeCalls:
         if self.busy or self._active:
             raise RuntimeError("busy")
         self._active = f"c{len(self.started) + 1}"
+        self._timers[self._active] = None
         self.started.append(dict(title=title, context=context, entities=entities, allowed_actions=allowed_actions,
                                  voice_profile=voice_profile, level=level, request_ids=list(request_ids),
                                  call_id=self._active))
         return self._active
 
     async def add_to_call(self, call_id, request):
-        if call_id != self._active:
+        if call_id != self._active or self.refuse:
             return False
         self.added.append((call_id, request.id))
+        next((c["request_ids"] for c in self.started if c["call_id"] == call_id), []).append(request.id)
         return True
+
+    def answer(self):
+        self._timers.pop(self._active, None)
 
     async def end(self, status, call_id=None):
         call_id = call_id or self._active
+        self._timers.pop(call_id, None)
         c = next(c for c in self.started if c["call_id"] == call_id)
         self._active = None
         await self.esc._on_call_end(call_id, status, c["request_ids"])
@@ -323,6 +331,7 @@ async def test_min_interval_holds_second_non_urgent_call(env):
 async def test_request_during_active_call_is_merged(env):
     e = await env(timings=Timings(10, 10, 10))
     await e.esc.submit({"title": "Fumo", "level": "urgente"}, None)
+    e.calls.answer()
     r = await e.esc.submit({"title": "Finestra"}, None)
     assert e.calls.added == [("c1", r.id)]
     got = await e.store.get_request(r.id)
@@ -349,7 +358,7 @@ async def test_recover_reschedules_open_and_marks_calling_missed(env):
     calling = await e.esc.submit({"title": "Fumo", "dedupe_key": "c"}, None)
     e.esc.close()  # add-on stops mid-call; the pending escalation is due in the past after restart
     await e.store.update_request(calling.id, status="calling", call_id="c1")
-    await e.store.update_request(pending.id, notified_at=DAY.timestamp() - 60)
+    await e.store.update_request(pending.id, notified_at=time.time() - 60)
     e2 = await env()
     await wait_for(lambda: e2.calls.started)
     assert e2.calls.started[0]["request_ids"] == [pending.id]
@@ -369,3 +378,51 @@ async def test_call_busy_holds_request_as_waiting_until_call_ends(env):
     await e.esc._on_call_end("other", "completed", [])
     await wait_for(lambda: e.calls.started)
     assert e.calls.started[0]["request_ids"] == [r.id]
+
+
+async def test_request_merged_into_ringing_call_follows_its_outcome(env):
+    e = await env(timings=Timings(10, 0.05, 10))
+    await e.esc.submit({"title": "Fumo", "level": "urgente"}, None)
+    n = await e.esc.submit({"title": "Finestra"}, None)  # call c1 still ringing
+    assert e.calls.added == [("c1", n.id)] and await status(e, n) == "calling"
+    await e.calls.end("no_answer")
+    await wait_for(lambda: len(e.calls.started) == 2)
+    assert n.id in e.calls.started[1]["request_ids"]
+    await e.calls.end("no_answer")
+    assert await status(e, n) == "missed"
+    assert {"type": "missed", "request_id": n.id, "title": "Finestra"} in [p for _, p in e.pusher.data]
+
+
+async def test_waiting_behind_unmergeable_call_is_retried_without_call_end(env):
+    e = await env()
+    e.calls._active, e.calls.refuse = "ghost", True  # a start_call in flight that will fail without _end
+    r = await e.esc.submit({"title": "Fumo", "level": "urgente"}, None)
+    assert await status(e, r) == "waiting"
+    e.calls._active, e.calls.refuse = None, False
+    await wait_for(lambda: e.calls.started)
+    assert e.calls.started[0]["request_ids"] == [r.id]
+
+
+async def test_unanswered_forced_call_retries_in_quiet_hours(env):
+    e = await env(Clock(datetime(2026, 11, 25, 23, 30)), Timings(10, 0.05, 10))
+    r = await e.esc.submit({"title": "Finestra"}, None)
+    await e.esc.respond(r.id, "call")
+    await e.calls.end("no_answer")
+    await wait_for(lambda: len(e.calls.started) == 2)
+
+
+async def test_ignore_after_resolve_is_not_open(env):
+    e = await env(timings=Timings(10, 10, 10))
+    e.ha.set("binary_sensor.f", "on")
+    r = await e.esc.submit({"title": "F", "resolved_when": [{"entity_id": "binary_sensor.f", "state": "off"}]}, None)
+    stale = e.esc._reqs[r.id]
+    e.ha.set("binary_sensor.f", "off")
+    await wait_for(lambda: r.id not in e.esc._reqs)
+    e.esc._reqs[r.id] = stale  # respond looked it up just before the resolve
+    async with e.esc._lock:
+        task = asyncio.create_task(e.esc.respond(r.id, "ignore"))
+        await asyncio.sleep(0.01)
+        e.esc._reqs.pop(r.id)
+    with pytest.raises(ValueError, match="not_open"):
+        await task
+    assert types(e).count("alert_cancel") == 1
