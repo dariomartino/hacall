@@ -15,18 +15,24 @@ from pipecat.frames.frames import (
     TTSTextFrame,
 )
 from pipecat.frames.frames import TranscriptionFrame
-from pipecat.processors.frame_processor import FrameDirection
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMAssistantAggregator,
+    LLMUserAggregator,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketInputTransport, FastAPIWebsocketOutputTransport
 from pipecat.utils.time import time_now_iso8601
 
 from pipecat.tests.utils import run_test
 
 from tests.fake_llm import FakeRealtimeLLM
-from hacall import bot
-from hacall.bot import Deps, _AppInput, _TurnLedger, build_system_prompt, prompt_states, run_call
+from hacall import bot, voice
+from hacall.bot import Deps, _AppInput, _TranscriptTap, _TurnLedger, build_system_prompt, prompt_states, run_call
+from hacall.confirm_audio import TurnAudioRecorder
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import CallRecord, Persona
 from hacall.tools import AllowedAction, CallScope
-from hacall.voice import build_llm
+from hacall.voice import Cascaded, build_llm
 
 UP = FrameDirection.UPSTREAM
 
@@ -81,12 +87,15 @@ SCOPE = CallScope(entities=["lock.porta"], allowed_actions=[AllowedAction("lock.
 
 
 def run(script=None, factory=None, client_steps=None, scope=SCOPE, idle=300.0, ready=15.0,
-        settings=None, transcriber_factory=None):
-    """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps)."""
+        settings=None, transcriber_factory=None, wrap=None):
+    """Run one call over a TestClient WebSocket; returns (messages, end_reason, llm, deps).
+
+    `wrap(llm)` turns the scripted LLM into the stack the factory returns (e.g. a Cascaded).
+    """
     llm = FakeRealtimeLLM(script)
     deps = Deps(settings=settings or make_settings(), store=FakeStore(), ha=FakeHA(), pusher=None,
-                llm_factory=factory or (lambda profile, settings, prompt: llm), idle_timeout_secs=idle,
-                ready_timeout_secs=ready)
+                llm_factory=factory or (lambda profile, settings, prompt: wrap(llm) if wrap else llm),
+                idle_timeout_secs=idle, ready_timeout_secs=ready)
     if transcriber_factory:
         deps.transcriber_factory = transcriber_factory
     reasons = []
@@ -498,3 +507,113 @@ async def test_feeder_crash_is_logged(caplog):
         await task
     await asyncio.sleep(0)  # done callbacks run on the next loop step
     assert any(r.levelname == "ERROR" and "feeder" in r.getMessage() for r in caplog.records)
+
+
+class PassThrough(FrameProcessor):
+    """Stands in for a cascaded STT or TTS service (test-only): passes every frame on."""
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+class FakeSTT(PassThrough):
+    async def says(self, text):
+        """A final STT transcript, pushed downstream into the user aggregator like a real STT."""
+        await self.push_frame(TranscriptionFrame(text, "", time_now_iso8601()))
+
+
+def cascaded_settings(**kw):
+    profile = VoiceProfile(name="c", type="cascaded", stt="deepgram", llm="anthropic", tts="elevenlabs", **kw)
+    return Settings(pairing_code="12345678", google_api_key="g-test", deepgram_api_key="d",
+                    anthropic_api_key="a", elevenlabs_api_key="e", voice_profiles=[profile],
+                    default_voice_profile="c", ha_url="ws://ha", ha_token="t")
+
+
+def test_cascaded_pipeline_order(monkeypatch):
+    processors, contexts = [], []
+
+    class RecordingPipeline(bot.Pipeline):
+        def __init__(self, procs, **kw):
+            processors.extend(procs)
+            super().__init__(procs, **kw)
+
+    monkeypatch.setattr(bot, "Pipeline", RecordingPipeline)
+
+    async def script(llm):
+        contexts.append([dict(m) for m in processors[5].messages])  # what the first LLM run sees
+        await llm.say("Ciao Dario")
+        await llm.call("end_call")
+
+    stt, tts = FakeSTT(), PassThrough()
+    msgs, reason, llm, _ = run(script, settings=cascaded_settings(), transcriber_factory=lambda p, s: ScriptedTranscriber(),
+                               wrap=lambda llm: Cascaded(stt, llm, tts))
+    assert [type(p) for p in processors] == [
+        FastAPIWebsocketInputTransport, _AppInput, TurnAudioRecorder, FakeSTT, _TranscriptTap,
+        LLMUserAggregator, FakeRealtimeLLM, PassThrough, FastAPIWebsocketOutputTransport,
+        LLMAssistantAggregator]
+    assert (processors[3], processors[6], processors[7]) == (stt, llm, tts)
+    assert {"call_service", "end_call"} <= set(llm.functions)  # HA tools on the text LLM
+    assert contexts == [[{"role": "user", "content": bot.CALL_ANSWERED}]]  # the AI speaks first
+    assert msgs[0]["type"] == "ready" and reason == "completed"
+
+
+def test_cascaded_llm_unreachable_fails_fast(monkeypatch):
+    probed = []
+
+    async def unreachable(base_url):
+        probed.append(base_url)
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(voice, "probe_llm", unreachable)
+    settings = cascaded_settings()
+    settings.voice_profiles[0].llm, settings.voice_profiles[0].llm_base_url = "openai_compatible", "http://ollama:11434/v1"
+    msgs, reason, llm, _ = run(settings=settings, transcriber_factory=lambda p, s: ScriptedTranscriber(),
+                               wrap=lambda llm: Cascaded(FakeSTT(), llm, PassThrough()))
+    assert probed == ["http://ollama:11434/v1"]
+    assert msgs == [{"type": "hangup", "reason": "ai_unavailable"}]  # before "ready"
+    assert reason == "failed"
+
+
+def test_cascaded_without_base_url_is_not_probed(monkeypatch):
+    async def never(base_url):
+        raise AssertionError("probed")
+
+    monkeypatch.setattr(voice, "probe_llm", never)
+
+    async def script(llm):
+        await llm.call("end_call")
+
+    _, reason, _, _ = run(script, settings=cascaded_settings(), transcriber_factory=lambda p, s: ScriptedTranscriber(),
+                          wrap=lambda llm: Cascaded(FakeSTT(), llm, PassThrough()))
+    assert reason == "completed"
+
+
+def test_cascaded_critical_action_uses_transcriber():
+    stt = FakeSTT()
+
+    async def script(llm):
+        await llm.say("Ciao Dario")
+        await llm.user_turn()                      # the command: no request yet, never transcribed
+        await stt.says("apri la porta")
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta")
+        await answer_turn(llm)
+        await stt.says(heard_by_stt)
+        await llm.call("call_service", domain="lock", service="unlock", entity_id="lock.porta", confirm=True)
+        await llm.call("end_call")
+
+    # The STT's text never decides: only the transcription of the answer turn's own audio.
+    for heard_by_stt, heard_by_transcriber, executed in (("no", "sì", True), ("sì", "no", False)):
+        t = ScriptedTranscriber(heard_by_transcriber)
+        msgs, reason, llm, deps = run(script, settings=cascaded_settings(), transcriber_factory=lambda p, s: t,
+                                      client_steps=speak_after_actions,
+                                      wrap=lambda llm: Cascaded(stt, llm, PassThrough()))
+        assert llm.results[0]["status"] == "needs_confirmation"
+        assert (llm.results[1]["status"] == "executed") is executed
+        assert deps.ha.calls == ([("lock", "unlock", {"entity_id": "lock.porta"})] if executed else [])
+        assert t.audio == [SPEECH]
+        assert {"type": "transcript", "role": "user", "text": heard_by_stt, "final": True} in msgs
+        assert ("c1", "user", "apri la porta") in deps.store.transcripts
+        assert {"type": "clear"} in msgs  # user speech interrupts the AI's audio
+        assert reason == "completed"
+        stt = FakeSTT()

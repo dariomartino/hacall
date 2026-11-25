@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Home Assistant add-on backend for HA Voice Call"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "pipecat-ai[openai,google,deepgram,elevenlabs,anthropic,silero,websocket]==1.17.0",
+    "pipecat-ai[openai,google,deepgram,elevenlabs,anthropic,silero,websocket,piper]==1.17.0",
     "fastapi==0.165.0",
     "uvicorn[standard]==0.54.0",
     "aiosqlite==0.22.1",

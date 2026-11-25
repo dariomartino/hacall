@@ -106,17 +106,24 @@ def test_cascaded_requires_all_components(tmp_path):
     s = load_settings(write_options(tmp_path, voice_profiles=[full], default_voice_profile="c",
                                     openai_api_key="o"), {})
     assert profile_problems(s, get_profile(s, None)) == [
-        "deepgram_api_key mancante", "anthropic_api_key mancante", "elevenlabs_api_key mancante"]
+        "deepgram_api_key mancante", "anthropic_api_key mancante", "elevenlabs_api_key mancante",
+        "elevenlabs richiede tts_voice"]
     local = {"name": "c", "type": "cascaded", "stt": "openai", "llm": "openai_compatible",
              "llm_base_url": "http://ollama:11434/v1", "tts": "piper"}
     s = load_settings(write_options(tmp_path, voice_profiles=[local], default_voice_profile="c"), {})
-    assert profile_problems(s, get_profile(s, None)) == ["piper richiede tts_base_url"]
-    local["tts_base_url"] = "http://piper:5000"
+    assert profile_problems(s, get_profile(s, None)) == ["piper richiede tts_base_url", "piper richiede tts_voice"]
+    local.update(tts_base_url="http://piper:5000/synthesize", tts_voice="it_IT-paola-medium")
     s = load_settings(write_options(tmp_path, voice_profiles=[local], default_voice_profile="c"), {})
     assert profile_problems(s, get_profile(s, None)) == []
     s = load_settings(write_options(tmp_path, voice_profiles=[{**local, "llm_base_url": None,
                       "tts_base_url": "x"}], default_voice_profile="c", openai_api_key=""), {})
     assert any("llm_base_url" in m for m in profile_problems(s, get_profile(s, None)))
+
+
+def test_cascaded_google_stt_not_supported(tmp_path):
+    # Pipecat's Google STT needs a service account; an AI Studio key cannot drive it.
+    with pytest.raises(ValueError):
+        VoiceProfile(name="c", type="cascaded", stt="google", llm="google", tts="google")
 
 
 def test_unknown_type_rejected(tmp_path):

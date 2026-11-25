@@ -17,7 +17,7 @@ class VoiceProfile(BaseModel):
     type: Literal["openai_realtime", "gemini_live", "cascaded"]
     model: str | None = None
     voice: str | None = None
-    stt: Literal["deepgram", "openai", "google"] | None = None
+    stt: Literal["deepgram", "openai"] | None = None  # Pipecat's Google STT needs a service account
     stt_model: str | None = None
     llm: Literal["openai_compatible", "anthropic", "google"] | None = None
     llm_model: str | None = None
@@ -143,6 +143,9 @@ def profile_problems(settings: Settings, p: VoiceProfile) -> list[str]:
                 out.append("piper richiede tts_base_url")
         else:
             need(p.tts)
+        # No default voice: ElevenLabs has none, and Pipecat sends Piper "voice": null.
+        if p.tts in ("elevenlabs", "piper") and not p.tts_voice:
+            out.append(f"{p.tts} richiede tts_voice")
     if p.type != "openai_realtime" and not (settings.google_api_key or settings.openai_api_key):
         out.append("serve google_api_key o openai_api_key per la conferma vocale")
     return out

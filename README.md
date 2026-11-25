@@ -76,6 +76,22 @@ voice_profiles:
 default_voice_profile: "marin"
 ```
 
+### Cascaded: componenti supportati
+
+| Campo | Valori | Chiave usata |
+|---|---|---|
+| `stt` | `deepgram`, `openai` | `deepgram_api_key`, `openai_api_key` |
+| `llm` | `openai_compatible`, `anthropic`, `google` | vedi sotto, `anthropic_api_key`, `google_api_key` |
+| `tts` | `elevenlabs`, `openai`, `google`, `piper` | `elevenlabs_api_key`, `openai_api_key`, `google_api_key`, nessuna (`tts_base_url`) |
+
+- `stt: google` non è supportato: lo STT Google di Pipecat richiede un service account Google Cloud, non funziona con la chiave AI Studio.
+- `tts: google` usa Gemini TTS con la `google_api_key` di AI Studio.
+- `tts: elevenlabs` richiede `tts_voice` (l'ID della voce ElevenLabs) e `tts: piper` richiede `tts_voice` (il nome del modello, ad esempio `it_IT-paola-medium`). Per `openai` e `google` `tts_voice` è facoltativo: se vuoto si usa la voce predefinita del servizio.
+- `tts_base_url` di Piper è l'URL a cui viene inviato il testo, così com'è: per il server HTTP di Piper è `http://<host>:5000/synthesize`.
+- `llm: openai_compatible` senza `llm_base_url` usa OpenAI con `openai_api_key`. Con `llm_base_url` usa `llm_api_key` (o nessuna chiave, ad esempio per Ollama): la `openai_api_key` non viene mai inviata a un endpoint diverso da OpenAI.
+- Con `llm_base_url` impostato, prima di rispondere alla chiamata il backend verifica che l'endpoint risponda (`GET <llm_base_url>/models`, 5 s). Se non risponde la chiamata termina subito con "AI non disponibile".
+- `stt_model`, `llm_model`: facoltativi, se vuoti si usa il modello predefinito del servizio.
+
 ### Cascaded locale (Ollama + Piper)
 
 STT con OpenAI, LLM locale via Ollama, voce locale via Piper (server HTTP). `llm_api_key` non serve per Ollama.
@@ -90,7 +106,8 @@ voice_profiles:
     llm_base_url: "http://ollama:11434/v1"
     llm_model: "llama3.1"
     tts: "piper"
-    tts_base_url: "http://piper:5000"
+    tts_base_url: "http://piper:5000/synthesize"
+    tts_voice: "it_IT-paola-medium"
     language: "it"
 ```
 
@@ -108,6 +125,7 @@ voice_profiles:
     llm_api_key: "<chiave OpenRouter>"
     llm_model: "anthropic/claude-sonnet-4.5"
     tts: "elevenlabs"
+    tts_voice: "<ID voce ElevenLabs>"
 ```
 
 Per i profili `gemini_live` e `cascaded` la conferma vocale usa una trascrizione separata: serve `google_api_key` oppure `openai_api_key`.

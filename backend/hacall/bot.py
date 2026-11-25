@@ -45,6 +45,8 @@ TRANSCRIPT_TIMEOUT = 10.0  # a committed turn with no transcript by then counts 
 READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fails
 AUDIO_CONFIRM_TIMEOUT = 6.0  # gate wait when answers are transcribed from turn audio (transcription included)
 PROMPT_ENTITIES_MAX = 60  # entity list in the prompt, so the model never guesses ids
+# A text LLM needs a user message to answer (Anthropic rejects a system-only request).
+CALL_ANSWERED = "(Dario ha risposto alla chiamata.)"
 
 
 @dataclass
@@ -178,15 +180,20 @@ class _AppInput(FrameProcessor):
 
 
 class _TranscriptTap(FrameProcessor):
-    """Between the user aggregator and the LLM: final user transcripts, with their item_id."""
+    """Final user transcripts, with their item_id when the provider gives one.
 
-    def __init__(self, on_transcript):
+    Realtime: between the user aggregator and the LLM, which pushes them upstream.
+    Cascaded: between the STT and the user aggregator, which consumes them downstream.
+    """
+
+    def __init__(self, on_transcript, direction: FrameDirection = FrameDirection.UPSTREAM):
         super().__init__()
         self._on_transcript = on_transcript
+        self._direction = direction
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
-        if isinstance(frame, TranscriptionFrame) and direction == FrameDirection.UPSTREAM:
+        if isinstance(frame, TranscriptionFrame) and direction == self._direction:
             await self._on_transcript(getattr(frame.result, "item_id", None), frame.text)
         await self.push_frame(frame, direction)
 
@@ -206,19 +213,21 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, None)
     states = prompt_states(deps.ha.all_states(), settings, scope)
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
+    stack = None
     try:
         stack = deps.llm_factory(profile, settings, prompt)
         if not isinstance(stack, voice.Realtime | voice.Cascaded):
             stack = voice.Realtime(stack)
-        if stack.kind != "realtime":
-            raise ValueError(f"unsupported voice stack {stack.kind!r}")
         # OpenAI transcripts carry item ids the ledger ties to turns; other providers' cannot
         # be tied to a turn, so their confirmations are transcribed from the turn's own audio.
         transcriber = (None if profile.type == "openai_realtime"
                        else deps.transcriber_factory(profile, settings))
-        worker, state = _build(websocket, call, deps, scope, stack.llm, transcriber)
+        if stack.kind == "cascaded" and profile.llm_base_url:
+            await voice.probe_llm(profile.llm_base_url)  # fail before "ready", not mid-call
+        worker, state = _build(websocket, call, deps, scope, stack, transcriber)
     except Exception:
         log.exception("voice LLM unavailable for call %s", call.call_id)
+        await _close_stack(stack)
         await websocket.send_json({"type": "hangup", "reason": "ai_unavailable"})
         await websocket.close()
         return "failed"
@@ -231,7 +240,13 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         for t in (state.ending, state.watchdog, state.feeder):
             if t and not t.done():
                 t.cancel()
+        await _close_stack(stack)
     return state.end_reason or "dropped"
+
+
+async def _close_stack(stack: voice.VoiceStack | None) -> None:
+    if isinstance(stack, voice.Cascaded) and stack.http:
+        await stack.http.close()
 
 
 def _log_feeder_crash(task: asyncio.Task) -> None:
@@ -248,15 +263,18 @@ class _CallState:
     feeder: asyncio.Task | None = None
 
 
-def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope, llm: LLMService,
+def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope, stack: voice.VoiceStack,
            transcriber: ConfirmationTranscriber | None) -> tuple[PipelineWorker, _CallState]:
     """The call pipeline and its handlers; raises if any part cannot be set up.
 
     Without a transcriber the gate is fed by the OpenAI item ledger. With one, it is fed
-    only by transcriptions of local turn audio (feed_gate); provider transcripts then
-    go to the UI and the history only.
+    only by transcriptions of local turn audio (feed_gate); provider (or STT) transcripts
+    then go to the UI and the history only.
     """
     settings, store = deps.settings, deps.store
+    llm = stack.llm
+    cascaded = isinstance(stack, voice.Cascaded)
+    services = (stack.stt, llm, stack.tts) if cascaded else (llm,)
     state = _CallState()
     if transcriber is not None:
         gate = ConfirmationGate(timeout=AUDIO_CONFIRM_TIMEOUT)
@@ -319,19 +337,28 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
             await send({"type": "transcript", "role": "user", "text": text, "final": True})
 
     tools = register_ha_tools(llm, deps.ha, ToolPolicy(settings, scope), gate, on_action, on_end)
-    context = LLMContext(tools=tools)
+    # Realtime services take the prompt as their session instruction and speak first on
+    # their own; a text LLM gets it as system_instruction and needs a user message to answer.
+    context = LLMContext(messages=[{"role": "user", "content": CALL_ANSWERED}] if cascaded else None,
+                         tools=tools)
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()))
     transport = FastAPIWebsocketTransport(websocket, FastAPIWebsocketParams(
         audio_in_enabled=True, audio_out_enabled=True, serializer=HACallSerializer()))
     app_input = _AppInput(on_app_hangup)
+    if cascaded:
+        # The user aggregator's local VAD turns drive the STT segments and barge-in: a turn
+        # start broadcasts an interruption that stops the TTS, and the serializer sends
+        # "clear" to the app. Its turn frames reach the recorder upstream through the STT.
+        voice_chain = [stack.stt, _TranscriptTap(on_transcript, FrameDirection.DOWNSTREAM),
+                       aggregators.user(), llm, stack.tts]
+    else:
+        voice_chain = [aggregators.user(), _TranscriptTap(on_transcript), llm]
     worker = PipelineWorker(Pipeline([
         transport.input(),
         app_input,
         *([recorder] if recorder is not None else []),
-        aggregators.user(),
-        _TranscriptTap(on_transcript),
-        llm,
+        *voice_chain,
         transport.output(),
         aggregators.assistant(),
     ]), enable_rtvi=False, idle_timeout_secs=deps.idle_timeout_secs, cancel_on_idle_timeout=False)
@@ -351,8 +378,8 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
 
     @worker.event_handler("on_pipeline_error")
     async def _error(_worker, frame):
-        if frame.processor is llm:  # auth, quota, connection: the call cannot go on
-            log.error("voice LLM error on call %s: %s", call.call_id, frame.error)
+        if frame.processor in services:  # auth, quota, connection: the call cannot go on
+            log.error("voice service error on call %s: %s", call.call_id, frame.error)
             await finish("failed", "ai_unavailable")
 
     @worker.event_handler("on_idle_timeout")

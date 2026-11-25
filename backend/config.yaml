@@ -52,7 +52,7 @@ schema:
       type: list(openai_realtime|gemini_live|cascaded)
       model: str?
       voice: str?
-      stt: list(deepgram|openai|google)?
+      stt: list(deepgram|openai)?
       stt_model: str?
       llm: list(openai_compatible|anthropic|google)?
       llm_model: str?
