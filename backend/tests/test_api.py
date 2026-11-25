@@ -50,6 +50,9 @@ def env(tmp_path, ha_server):
     async def factory():
         settings = Settings(public_url="https://x", pairing_code=CODE, openai_api_key="sk-test",
                             voice_profiles=[VoiceProfile(name="std", type="openai_realtime"),
+                                            VoiceProfile(name="gem", type="gemini_live"),
+                                            VoiceProfile(name="casc", type="cascaded", stt="deepgram", llm="openai_compatible",
+                                                         llm_api_key="SECRET-LLM", tts="piper", tts_base_url="http://p"),
                                             VoiceProfile(name="alt", type="openai_realtime", voice="cedar")],
                             default_voice_profile="std", ha_url=ha_server.url, ha_token=TOKEN,
                             data_dir=tmp_path)
@@ -138,14 +141,24 @@ def test_health_and_device_endpoints(env):
     with client(env) as c:
         assert c.get("/health").json() == {"ok": True, "ha_connected": True}
         h = pair(c)
-        assert c.get("/api/voice-profiles", headers=h).json() == {
-            "profiles": [{"name": "std", "type": "openai_realtime", "model": "gpt-realtime", "voice": "marin"},
-                         {"name": "alt", "type": "openai_realtime", "model": "gpt-realtime", "voice": "cedar"}],
-            "default": "std"}
         persona = {"id": "p1", "name": "Ufficiale", "ai_name": "Jarvis", "tone": "formale",
                    "voice_profile": "alt", "is_default": True}
         assert c.put("/api/personas", json=[persona], headers=h).status_code == 204
         assert c.put("/api/personas", json=[persona, {**persona, "id": "p2"}], headers=h).status_code == 400
+
+
+def test_voice_profiles_reports_availability(env):
+    with client(env) as c:
+        h = pair(c)
+        r = c.get("/api/voice-profiles", headers=h)
+        body = r.json()
+        by = {p["name"]: p for p in body["profiles"]}
+        assert body["default"] == "std"
+        assert by["std"] == {"name": "std", "type": "openai_realtime", "model": "gpt-realtime",
+                             "voice": "marin", "available": True, "error": None}
+        assert by["gem"]["available"] is False and "google_api_key mancante" in by["gem"]["error"]
+        assert by["casc"]["available"] is False and "deepgram_api_key mancante" in by["casc"]["error"]
+        assert "SECRET-LLM" not in r.text and "llm_api_key" not in r.text and "sk-test" not in r.text
 
 
 def test_test_call_sends_push_with_payload_keys(env):

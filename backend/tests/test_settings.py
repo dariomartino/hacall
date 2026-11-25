@@ -74,3 +74,71 @@ def test_public_url_optional(tmp_path):
     del opts["public_url"]
     path.write_text(json.dumps(opts))
     assert load_settings(path, {"SUPERVISOR_TOKEN": "x"}).public_url == ""
+
+
+from hacall.settings import VoiceProfile, profile_problems  # noqa: E402
+
+GEMINI = {"name": "gemini", "type": "gemini_live", "voice": "Puck"}
+
+
+def test_gemini_default_profile(tmp_path):
+    s = load_settings(write_options(tmp_path, voice_profiles=[GEMINI], default_voice_profile="gemini",
+                                    google_api_key="g"), {})
+    p = get_profile(s, None)
+    assert (p.type, p.voice, p.model, p.language) == ("gemini_live", "Puck", None, "it")
+    assert profile_problems(s, p) == []
+
+
+def test_profile_missing_key_marked_unavailable(tmp_path):
+    s = load_settings(write_options(tmp_path, voice_profiles=[GEMINI], default_voice_profile="gemini",
+                                    openai_api_key=""), {})
+    assert profile_problems(s, get_profile(s, None)) == [
+        "google_api_key mancante", "serve google_api_key o openai_api_key per la conferma vocale"]
+    s2 = load_settings(write_options(tmp_path, openai_api_key=""), {})
+    assert profile_problems(s2, get_profile(s2, None)) == ["openai_api_key mancante"]
+
+
+def test_cascaded_requires_all_components(tmp_path):
+    s = load_settings(write_options(tmp_path, voice_profiles=[{"name": "c", "type": "cascaded"}],
+                                    default_voice_profile="c"), {})
+    assert "cascaded richiede stt, llm, tts" in profile_problems(s, get_profile(s, None))
+    full = {"name": "c", "type": "cascaded", "stt": "deepgram", "llm": "anthropic", "tts": "elevenlabs"}
+    s = load_settings(write_options(tmp_path, voice_profiles=[full], default_voice_profile="c",
+                                    openai_api_key="o"), {})
+    assert profile_problems(s, get_profile(s, None)) == [
+        "deepgram_api_key mancante", "anthropic_api_key mancante", "elevenlabs_api_key mancante"]
+    local = {"name": "c", "type": "cascaded", "stt": "openai", "llm": "openai_compatible",
+             "llm_base_url": "http://ollama:11434/v1", "tts": "piper"}
+    s = load_settings(write_options(tmp_path, voice_profiles=[local], default_voice_profile="c"), {})
+    assert profile_problems(s, get_profile(s, None)) == ["piper richiede tts_base_url"]
+    local["tts_base_url"] = "http://piper:5000"
+    s = load_settings(write_options(tmp_path, voice_profiles=[local], default_voice_profile="c"), {})
+    assert profile_problems(s, get_profile(s, None)) == []
+    s = load_settings(write_options(tmp_path, voice_profiles=[{**local, "llm_base_url": None,
+                      "tts_base_url": "x"}], default_voice_profile="c", openai_api_key=""), {})
+    assert any("llm_base_url" in m for m in profile_problems(s, get_profile(s, None)))
+
+
+def test_unknown_type_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        load_settings(write_options(tmp_path, voice_profiles=[{"name": "p", "type": "nope"}]), {})
+
+
+def test_existing_openai_options_still_load(tmp_path):
+    prof = {"name": "p", "type": "openai_realtime", "model": "gpt-realtime", "voice": "marin"}
+    s = load_settings(write_options(tmp_path, voice_profiles=[prof]), {})
+    assert (s.google_api_key, s.fallback_voice_profile) == ("", None)
+    assert profile_problems(s, s.voice_profiles[0]) == []
+    assert VoiceProfile(name="x", type="openai_realtime").model == "gpt-realtime"
+
+
+def test_fallback_must_exist_if_set(tmp_path):
+    with pytest.raises(ValueError):
+        load_settings(write_options(tmp_path, fallback_voice_profile="nope"), {})
+    assert load_settings(write_options(tmp_path, fallback_voice_profile="p"), {}).fallback_voice_profile == "p"
+    assert load_settings(write_options(tmp_path, fallback_voice_profile=""), {}).fallback_voice_profile is None
+
+
+def test_unavailable_default_loads_and_logs(tmp_path, caplog):
+    load_settings(write_options(tmp_path, voice_profiles=[GEMINI], default_voice_profile="gemini"), {})
+    assert "gemini" in caplog.text and "google_api_key mancante" in caplog.text

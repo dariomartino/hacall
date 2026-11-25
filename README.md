@@ -15,8 +15,11 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 | Opzione | Significato |
 |---|---|
 | `public_url` | Facoltativa e non usata: l'app usa l'URL del backend impostato nell'app stessa. Puoi lasciarla vuota |
-| `openai_api_key` | Chiave API OpenAI (segreto) |
-| `voice_profiles` | Lista di profili voce |
+| `google_api_key` | Chiave API Google AI Studio, per i profili `gemini_live` (segreto) |
+| `openai_api_key` | Chiave API OpenAI (segreto, facoltativa) |
+| `anthropic_api_key`, `deepgram_api_key`, `elevenlabs_api_key` | Chiavi dei componenti dei profili `cascaded` (segreti, facoltative) |
+| `voice_profiles` | Lista di profili voce, vedi "Scegliere la voce" |
+| `fallback_voice_profile` | Facoltativo: profilo di riserva, deve esistere in `voice_profiles` |
 | `default_voice_profile` | Nome del profilo usato di default (deve esistere in `voice_profiles`) |
 | `critical_domains` | Domini che chiedono conferma vocale prima dell'azione (default: `lock`, `alarm_control_panel`, `valve`, `cover`) |
 | `readable_domains` | Domini aggiuntivi leggibili dall'AI |
@@ -42,6 +45,73 @@ readable_domains:
   - sensor
   - binary_sensor
 ```
+
+## Scegliere la voce
+
+Ogni profilo in `voice_profiles` ha un `type`: `gemini_live`, `openai_realtime` oppure `cascaded` (STT + LLM + TTS separati, cloud o locali). Il profilo predefinito è `gemini`.
+
+Un profilo a cui mancano chiavi o campi non blocca l'add-on: viene segnalato nel log e risulta non disponibile in `GET /api/voice-profiles` (`available: false`, `error`).
+
+### Gemini (gratuito, predefinito)
+
+Ottieni la `google_api_key` da Google AI Studio: aistudio.google.com, poi "Get API key". Il piano gratuito ha limiti d'uso. Attenzione: sul piano gratuito Google può usare i dati (audio e testo) per migliorare i propri prodotti.
+
+```yaml
+google_api_key: "<chiave AI Studio>"
+voice_profiles:
+  - name: "gemini"
+    type: "gemini_live"
+    voice: "Puck"
+default_voice_profile: "gemini"
+```
+
+### OpenAI Realtime
+
+```yaml
+openai_api_key: "<la tua chiave OpenAI>"
+voice_profiles:
+  - name: "marin"
+    type: "openai_realtime"
+    model: "gpt-realtime"
+    voice: "marin"
+default_voice_profile: "marin"
+```
+
+### Cascaded locale (Ollama + Piper)
+
+STT con OpenAI, LLM locale via Ollama, voce locale via Piper (server HTTP). `llm_api_key` non serve per Ollama.
+
+```yaml
+openai_api_key: "<chiave per la trascrizione>"
+voice_profiles:
+  - name: "locale"
+    type: "cascaded"
+    stt: "openai"
+    llm: "openai_compatible"
+    llm_base_url: "http://ollama:11434/v1"
+    llm_model: "llama3.1"
+    tts: "piper"
+    tts_base_url: "http://piper:5000"
+    language: "it"
+```
+
+### Cascaded con OpenRouter
+
+```yaml
+deepgram_api_key: "<chiave Deepgram>"
+elevenlabs_api_key: "<chiave ElevenLabs>"
+voice_profiles:
+  - name: "openrouter"
+    type: "cascaded"
+    stt: "deepgram"
+    llm: "openai_compatible"
+    llm_base_url: "https://openrouter.ai/api/v1"
+    llm_api_key: "<chiave OpenRouter>"
+    llm_model: "anthropic/claude-sonnet-4.5"
+    tts: "elevenlabs"
+```
+
+Per i profili `gemini_live` e `cascaded` la conferma vocale usa una trascrizione separata: serve `google_api_key` oppure `openai_api_key`.
 
 ## Firebase (notifiche push)
 

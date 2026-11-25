@@ -15,6 +15,7 @@ from hacall import auth
 from hacall.bot import Deps
 from hacall.calls import NO_ANSWER_TIMEOUT, CallService
 from hacall.ha import HAAuthError
+from hacall.settings import profile_problems
 from hacall.store import CallRecord, Device, Persona
 
 log = logging.getLogger(__name__)
@@ -149,7 +150,12 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
     @app.get("/api/voice-profiles")
     async def voice_profiles(dev: Dev, request: Request):
         s = request.app.state.deps.settings
-        return {"profiles": [p.model_dump() for p in s.voice_profiles], "default": s.default_voice_profile}
+        profiles = []
+        for p in s.voice_profiles:
+            problems = profile_problems(s, p)
+            profiles.append({**p.model_dump(include={"name", "type", "model", "voice"}),
+                             "available": not problems, "error": "; ".join(problems) or None})
+        return {"profiles": profiles, "default": s.default_voice_profile}
 
     @app.post("/api/calls/test")
     async def test_call(body: TestCallBody, dev: Dev, request: Request):

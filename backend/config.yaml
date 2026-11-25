@@ -20,12 +20,17 @@ options:
   public_url: ""
   pairing_code: ""
   openai_api_key: ""
+  google_api_key: ""
+  anthropic_api_key: ""
+  deepgram_api_key: ""
+  elevenlabs_api_key: ""
   voice_profiles:
-    - name: "default"
-      type: "openai_realtime"
-      model: "gpt-realtime"
-      voice: "marin"
-  default_voice_profile: "default"
+    - name: "gemini"
+      type: "gemini_live"
+      model: ""
+      voice: "Puck"
+  default_voice_profile: "gemini"
+  fallback_voice_profile: ""
   critical_domains:
     - lock
     - alarm_control_panel
@@ -37,13 +42,28 @@ options:
 schema:
   public_url: str?
   pairing_code: password?
-  openai_api_key: password
+  openai_api_key: password?
+  google_api_key: password?
+  anthropic_api_key: password?
+  deepgram_api_key: password?
+  elevenlabs_api_key: password?
   voice_profiles:
     - name: str
-      type: list(openai_realtime)
-      model: str
-      voice: str
+      type: list(openai_realtime|gemini_live|cascaded)
+      model: str?
+      voice: str?
+      stt: list(deepgram|openai|google)?
+      stt_model: str?
+      llm: list(openai_compatible|anthropic|google)?
+      llm_model: str?
+      llm_base_url: str?
+      llm_api_key: password?
+      tts: list(elevenlabs|openai|google|piper)?
+      tts_voice: str?
+      tts_base_url: str?
+      language: str?
   default_voice_profile: str
+  fallback_voice_profile: str?
   critical_domains:
     - str
   readable_domains:
