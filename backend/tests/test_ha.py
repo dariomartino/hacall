@@ -92,3 +92,8 @@ async def test_command_timeout(fake_ha):
             await c.call_service("light", "turn_on", {})
     finally:
         await c.stop()
+
+
+async def test_exposed_entities_only_those_exposed_to_assist(client, fake_ha):
+    fake_ha.exposed = {"light.x": {"conversation": True}, "switch.y": {"conversation": False, "cloud.alexa": True}}
+    assert await client.exposed_entities() == {"light.x"}

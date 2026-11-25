@@ -14,6 +14,7 @@ class FakeHA:
         self.states: dict[str, dict] = {}
         self.service_calls: list[dict] = []
         self.events: list[dict] = []
+        self.exposed: dict[str, dict] = {}
         self._fail: str | None = None
         self.hang_next: str | None = None
         self._conns: list[web.WebSocketResponse] = []
@@ -101,6 +102,8 @@ class FakeHA:
             else:
                 self.service_calls.append({"domain": m["domain"], "service": m["service"],
                                            "service_data": m.get("service_data", {})})
+        elif t == "homeassistant/expose_entity/list":
+            ok["result"] = {"exposed_entities": self.exposed}
         elif t == "fire_event":
             self.events.append({"event_type": m["event_type"], "event_data": m.get("event_data", {})})
         await ws.send_json(ok)

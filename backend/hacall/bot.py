@@ -49,7 +49,7 @@ READY_TIMEOUT = 15.0  # the AI must start its first turn by then, or the call fa
 READY_TIMEOUT_WITH_FALLBACK = 8.0  # shorter while a fallback profile can still take over
 WS_CLOSE_TIMEOUT = 0.5  # like Pipecat's: a dead peer must not hold up the end of the call
 AUDIO_CONFIRM_TIMEOUT = 6.0  # gate wait when answers are transcribed from turn audio (transcription included)
-PROMPT_ENTITIES_MAX = 150  # entity list in the prompt, so the model never guesses ids
+PROMPT_ENTITIES_MAX = 500  # entity list in the prompt, so the model never guesses ids
 # A text LLM needs a user message to answer (Anthropic rejects a system-only request).
 CALL_ANSWERED = "(Dario ha risposto alla chiamata.)"
 _RETRY = "retry"  # attempt end reason: it failed before the AI spoke, the fallback profile may take over
@@ -69,11 +69,17 @@ class Deps:
     ready_timeout_with_fallback_secs: float = READY_TIMEOUT_WITH_FALLBACK
 
 
-def prompt_states(states: list[dict], settings: Settings, scope: CallScope) -> list[dict]:
-    """Scope entities first, then those in an allowed service's domain, then readable_domains; capped.
+def prompt_states(states: list[dict], settings: Settings, scope: CallScope,
+                  exposed: set[str] | None = None) -> list[dict]:
+    """Scope entities first, then the ones exposed to Assist; capped.
 
-    Actionable entities come before readable ones so many sensors cannot push them past the cap.
+    With nothing exposed: those in an allowed service's domain, then readable_domains, so many
+    sensors cannot push actionable entities past the cap.
     """
+    if exposed:
+        scoped = {e.strip().lower() for e in scope.entities}
+        picked = [s for s in states if s["entity_id"] in scoped]             + [s for s in states if s["entity_id"] not in scoped and s["entity_id"] in exposed]
+        return picked[:PROMPT_ENTITIES_MAX]
     acting = {s.strip().lower().split(".", 1)[0] for s in settings.allowed_services}
     reading = {d.strip().lower() for d in settings.readable_domains} - acting
     scoped = {e.strip().lower() for e in scope.entities}
@@ -269,7 +275,7 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, call.voice_profile or (persona and persona.voice_profile))
     except KeyError:
         profile = get_profile(settings, None)
-    states = prompt_states(deps.ha.all_states(), settings, scope)
+    states = prompt_states(deps.ha.all_states(), settings, scope, await deps.ha.exposed_entities())
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
     fallback = _fallback_for(settings, profile)
     link = _Link()

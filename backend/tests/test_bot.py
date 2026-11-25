@@ -70,6 +70,9 @@ class FakeHA:
     def all_states(self):
         return [self.get_state("lock.porta")]
 
+    async def exposed_entities(self):
+        return None
+
     async def call_service(self, domain, service, data):
         self.calls.append((domain, service, data))
 
@@ -374,10 +377,16 @@ def test_prompt_states_scope_readable_and_service_domains():
     assert sorted(got) == ["cover.g", "light.a", "lock.porta"]
 
 
-def test_prompt_states_capped_at_150():
-    states = [_st(f"light.l{i}") for i in range(200)]
+def test_prompt_states_capped_at_500():
+    states = [_st(f"light.l{i}") for i in range(600)]
     settings = make_settings().model_copy(update={"readable_domains": ["light"]})
-    assert len(prompt_states(states, settings, CallScope(entities=[], allowed_actions=[]))) == 150
+    assert len(prompt_states(states, settings, CallScope(entities=[], allowed_actions=[]))) == 500
+
+
+def test_prompt_states_uses_assist_exposed_entities_whatever_their_domain():
+    states = [_st("switch.studio"), _st("light.a"), _st("lock.porta"), _st("sensor.t")]
+    got = [s["entity_id"] for s in prompt_states(states, make_settings(), SCOPE, {"switch.studio", "light.a"})]
+    assert got == ["lock.porta", "switch.studio", "light.a"]  # scope first, then exposed only
 
 
 def test_prompt_states_actionable_before_many_sensors():
@@ -385,7 +394,7 @@ def test_prompt_states_actionable_before_many_sensors():
     settings = make_settings().model_copy(update={"readable_domains": ["sensor"],
                                                   "allowed_services": ["light.turn_off"]})
     got = [s["entity_id"] for s in prompt_states(states, settings, CallScope(entities=[], allowed_actions=[]))]
-    assert got[0] == "light.studio" and len(got) == 150
+    assert got[0] == "light.studio" and len(got) == 201
 
 
 def test_prompt_lists_entities_with_name_and_forbids_suggesting_answer():

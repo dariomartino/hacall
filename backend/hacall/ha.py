@@ -63,6 +63,15 @@ class HAClient:
     def all_states(self) -> list[dict]:
         return list(self._states.values())
 
+    async def exposed_entities(self) -> set[str] | None:
+        """Entities exposed to Assist (Settings > Voice assistants > Expose); None if unreadable."""
+        try:
+            result = await self._command({"type": "homeassistant/expose_entity/list"})
+        except HAError as e:
+            log.warning("cannot read Assist exposed entities: %s", e)
+            return None
+        return {eid for eid, a in (result or {}).get("exposed_entities", {}).items() if a.get("conversation")}
+
     async def call_service(self, domain: str, service: str, data: dict) -> None:
         await self._command({"type": "call_service", "domain": domain,
                              "service": service, "service_data": data})
