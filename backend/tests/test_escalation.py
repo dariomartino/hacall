@@ -464,3 +464,19 @@ async def test_suppress_disables_source_automation(env):
     assert await status(e, r) == "suppressed" and await e.store.is_suppressed("k")
     assert types(e) == ["alert", "alert_cancel"]
     await e.esc.respond(r.id, "suppress")  # allowed on closed requests
+
+
+async def test_handle_rejects_critical_and_mismatched_domains(env):
+    from hacall.requests import CallRequest
+    from hacall.tools import AllowedAction as A
+    from hacall.escalation import eligible_actions
+    acts = [A("light.turn_off", "light.a", auto_ok=True)]
+    bad = [A("Cover.close_cover", "cover.g", auto_ok=True),  # critical service, mixed case
+           A("light.turn_off", "lock.door", auto_ok=True),  # harmless service on a critical entity
+           A("light.turn_off", "switch.s", auto_ok=True)]  # domain mismatch
+    r = CallRequest(id="x", title="t", context="", level="normale", dedupe_key="k", created_at=0,
+                    allowed_actions=acts + bad)
+    e = await env()
+    s = e.deps.settings
+    s.critical_domains = ["Lock", "cover"]
+    assert eligible_actions(r, s) == acts

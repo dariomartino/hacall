@@ -42,9 +42,16 @@ def quiet_end(now: datetime, start: str, end: str) -> datetime | None:
 
 
 def eligible_actions(req: CallRequest, settings) -> list:
-    """Actions "Gestisci tu" may run without a call: auto_ok, never critical or forbidden."""
-    blocked = set(settings.critical_domains) | FORBIDDEN_DOMAINS
-    return [a for a in req.allowed_actions if a.auto_ok and a.service.split(".")[0] not in blocked]
+    """Actions "Gestisci tu" may run without a call: auto_ok, and neither the service nor the entity
+    may be in a critical or forbidden domain; service and entity domain must match."""
+    blocked = {d.strip().lower() for d in settings.critical_domains} | FORBIDDEN_DOMAINS
+    out = []
+    for a in req.allowed_actions:
+        sd = a.service.strip().lower().split(".")[0]
+        ed = a.entity_id.strip().lower().split(".")[0]
+        if a.auto_ok and sd == ed and sd not in blocked:
+            out.append(a)
+    return out
 
 
 class Escalation:
