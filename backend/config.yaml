@@ -41,6 +41,11 @@ options:
   readable_domains: []
   allowed_services: []
   firebase_credentials_path: "/config/firebase.json"
+  quiet_hours_start: "23:00"
+  quiet_hours_end: "07:30"
+  normal_call_delay_min: 5
+  retry_delay_min: 2
+  min_call_interval_min: 30
 schema:
   public_url: str?
   pairing_code: password?
@@ -75,3 +80,8 @@ schema:
   allowed_services:
     - str
   firebase_credentials_path: str?
+  quiet_hours_start: match(^([01][0-9]|2[0-3]):[0-5][0-9]$)?
+  quiet_hours_end: match(^([01][0-9]|2[0-3]):[0-5][0-9]$)?
+  normal_call_delay_min: float(0,)?
+  retry_delay_min: float(0,)?
+  min_call_interval_min: float(0,)?

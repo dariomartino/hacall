@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import secrets
+from datetime import datetime
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
@@ -62,6 +63,20 @@ class Settings(BaseModel):
     ha_token: str
     firebase_credentials_path: str = "/config/firebase.json"
     data_dir: Path = Path("/data")
+    quiet_hours_start: str = "23:00"  # local time; the window may cross midnight
+    quiet_hours_end: str = "07:30"
+    normal_call_delay_min: float = 5
+    retry_delay_min: float = 2
+    min_call_interval_min: float = 30
+
+    @field_validator("quiet_hours_start", "quiet_hours_end")
+    @classmethod
+    def _hhmm(cls, v):
+        try:
+            datetime.strptime(v, "%H:%M")
+        except ValueError:
+            raise ValueError(f"{v!r} is not HH:MM") from None
+        return v
 
     @field_validator("fallback_voice_profile")
     @classmethod

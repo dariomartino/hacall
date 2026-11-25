@@ -161,3 +161,12 @@ def test_blank_optional_profile_fields_are_none(tmp_path):
     g, o = s.voice_profiles
     assert all(getattr(g, f) is None for f in blank if f not in ("name", "type"))
     assert (o.model, o.voice) == ("gpt-realtime", "marin")
+
+
+def test_escalation_options_defaults_and_hhmm_validation(tmp_path):
+    from hacall.escalation import Timings
+    s = load_settings(write_options(tmp_path), {})
+    assert (s.quiet_hours_start, s.quiet_hours_end) == ("23:00", "07:30")
+    assert Timings.from_settings(s) == Timings(300, 120, 1800)
+    with pytest.raises(ValueError, match="HH:MM"):
+        load_settings(write_options(tmp_path, quiet_hours_end="25:00"), {})

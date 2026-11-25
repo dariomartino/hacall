@@ -3,6 +3,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 
 from fastapi import WebSocket
 
@@ -33,6 +34,9 @@ class CallService:
         # so the timer, the WS and decline can never both win it.
         self._timers: dict[str, asyncio.Task] = {}
         self._scopes: dict[str, CallScope] = {}
+        self._request_ids: dict[str, list[str]] = {}
+        # async (call_id, final status, request_ids) after a call ends; Escalation sets it
+        self.on_call_end: Callable[[str, str, list[str]], Awaitable[None]] | None = None
 
     async def recover(self) -> None:
         """Calls left ringing/active by a previous process can never finish: fail them."""
@@ -47,7 +51,8 @@ class CallService:
 
     async def start_call(self, title: str, context: str, entities: list[str],
                          allowed_actions: list[AllowedAction], persona_id: str | None,
-                         voice_profile: str | None, level: str = "urgente") -> str:
+                         voice_profile: str | None, level: str = "urgente",
+                         request_ids: list[str] = []) -> str:
         store, settings, pusher = self.deps.store, self.deps.settings, self.deps.pusher
         if voice_profile and voice_profile not in {p.name for p in settings.voice_profiles}:
             raise ValueError("unknown_voice_profile")
@@ -78,6 +83,7 @@ class CallService:
             self._active = None
             raise
         self._scopes[call_id] = CallScope(entities=entities, allowed_actions=allowed_actions)
+        self._request_ids[call_id] = list(request_ids)
         self._timers[call_id] = asyncio.create_task(self._no_answer(call_id))
         payload = incoming_call_payload(call_id, token, title, pid or "", level, int(now * 1000))
         for bad in await pusher.send_incoming_call(tokens, payload):
@@ -148,6 +154,7 @@ class CallService:
         if self._active == call_id:
             self._active = None
         self._scopes.pop(call_id, None)
+        request_ids = self._request_ids.pop(call_id, [])
         store = self.deps.store
         await store.update_call(call_id, status=status, ended_at=time.time(), end_reason=reason, **fields)
         call = await store.get_call(call_id)
@@ -159,3 +166,8 @@ class CallService:
                                                       "summary": summary})
         except Exception as e:
             log.error("could not fire %s for call %s: %s", END_EVENT, call_id, e)
+        if self.on_call_end:
+            try:
+                await self.on_call_end(call_id, status, request_ids)
+            except Exception:
+                log.exception("on_call_end failed for call %s", call_id)

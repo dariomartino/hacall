@@ -28,6 +28,23 @@ def incoming_call_payload(call_id, call_token, title, persona_id, level, now_ms)
     }
 
 
+def alert_payload(req, can_handle: bool) -> dict[str, str]:
+    return {"type": "alert", "request_id": req.id, "title": req.title, "context": req.context[:500],
+            "level": req.level, "can_handle": "1" if can_handle else "0"}
+
+
+def alert_cancel_payload(request_id) -> dict[str, str]:
+    return {"type": "alert_cancel", "request_id": str(request_id)}
+
+
+def missed_payload(req) -> dict[str, str]:
+    return {"type": "missed", "request_id": req.id, "title": req.title}
+
+
+def result_payload(req, text) -> dict[str, str]:
+    return {"type": "result", "request_id": req.id, "title": req.title, "text": str(text)}
+
+
 class FirebasePusher:
     def __init__(self, credentials_path: str):
         if not os.path.isfile(credentials_path):
