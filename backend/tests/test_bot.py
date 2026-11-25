@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+import time
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -729,9 +730,11 @@ def test_build_failure_and_ready_timeout_use_fallback():
     for scripts in ({"gem": None, "std": greet_and_end},                        # factory refuses
                     {"gem": lambda llm: asyncio.sleep(0), "std": greet_and_end}):  # never speaks
         factory, built = by_profile(scripts)
-        # With a fallback ready, the first attempt gets the shorter ready timeout.
-        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), ready=30.0, ready_fb=0.5,
+        # With a fallback ready, the first attempt gets the shorter ready timeout, never the 60 s one.
+        started = time.monotonic()
+        msgs, reason, _, _ = run(factory=factory, settings=fallback_settings(), ready=60.0, ready_fb=0.5,
                                  transcriber_factory=lambda p, s: ScriptedTranscriber())
+        assert time.monotonic() - started < 20
         assert built == ["gem", "std"]
         assert [m["type"] for m in msgs].count("ready") == 1 and msgs[0]["type"] == "ready"
         assert msgs[-1] == {"type": "hangup", "reason": "completed"} and reason == "completed"
@@ -936,3 +939,46 @@ def test_app_disconnect_during_switch_is_dropped(monkeypatch):
     _, reason, _, _ = run(factory=factory, settings=fallback_settings(), client_steps=steps,
                           transcriber_factory=lambda p, s: ScriptedTranscriber())
     assert built == ["gem"] and reason == "dropped"
+
+
+LIGHT_SCOPE = CallScope(entities=["light.x"], allowed_actions=[AllowedAction("light.turn_on", "light.x")])
+
+
+def test_executed_action_before_audio_blocks_fallback():
+    tts = PassThrough()
+
+    async def act_then_tts_error(llm):  # a non-critical action runs before the app hears the AI
+        await llm.say("Accendo la luce")
+        await llm.call("call_service", domain="light", service="turn_on", entity_id="light.x")
+        await tts.push_error("Error: TTS request failed (status 401)")
+
+    def factory(profile, settings, prompt):
+        built.append(profile.name)
+        if profile.name == "c":
+            return Cascaded(FakeSTT(), FakeRealtimeLLM(act_then_tts_error), tts)
+        return FakeRealtimeLLM(fallback_greets)
+
+    built = []
+    msgs, reason, llm, deps = run(factory=factory, settings=fallback_cascaded_settings(), scope=LIGHT_SCOPE,
+                                  transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["c"]  # a fallback could run the action a second time
+    assert deps.ha.calls == [("light", "turn_on", {"entity_id": "light.x"})]
+    assert msgs[-1] == {"type": "hangup", "reason": "ai_unavailable"} and reason == "failed"
+
+
+def test_text_without_audio_falls_back_on_ready_timeout():
+    async def text_only(llm):  # the TTS stays silent and reports nothing
+        await llm.say("Ciao Dario")
+
+    def factory(profile, settings, prompt):
+        built.append(profile.name)
+        if profile.name == "c":
+            return Cascaded(FakeSTT(), FakeRealtimeLLM(text_only), PassThrough())
+        return FakeRealtimeLLM(fallback_greets)
+
+    built = []
+    msgs, reason, _, deps = run(factory=factory, settings=fallback_cascaded_settings(), ready=60.0, ready_fb=0.5,
+                                transcriber_factory=lambda p, s: ScriptedTranscriber())
+    assert built == ["c", "std"] and reason == "completed"
+    assert [m["text"] for m in msgs if m["type"] == "transcript"] == ["Sono il riserva"]
+    assert [t for t in deps.store.transcripts if t[1] == "assistant"] == [("c1", "assistant", "Sono il riserva")]

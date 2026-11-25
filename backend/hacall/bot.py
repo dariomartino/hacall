@@ -362,6 +362,7 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
     assistant_idle = asyncio.Event()
     assistant_idle.set()
     first_turn = asyncio.Event()
+    acted = False  # an HA action was executed in this attempt
     bot_audio_played = asyncio.Event()  # the app has heard the AI: a later STT/TTS hiccup is survivable
 
     async def send(msg: dict):
@@ -370,8 +371,9 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
     async def finish(reason: str, hangup: str | None = None, graceful: bool = False):
         if state.end_reason:
             return
-        # The fallback can take over only while the app has not heard this attempt's AI.
-        if reason == "failed" and can_retry and not bot_audio_played.is_set():
+        # The fallback can take over only while the app has not heard this attempt's AI, and
+        # never after an action ran: the fallback could run it a second time.
+        if reason == "failed" and can_retry and not bot_audio_played.is_set() and not acted:
             # No hangup: the fallback profile takes over the same socket, unseen by the app.
             reason, hangup = _RETRY, None
             websocket.detached = True
@@ -385,9 +387,10 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
 
     async def ready_watchdog():
         try:
+            # With a fallback, a turn the app never hears (silent TTS) also counts as not started.
             async with asyncio.timeout(deps.ready_timeout_with_fallback_secs if can_retry
                                        else deps.ready_timeout_secs):
-                await first_turn.wait()
+                await (bot_audio_played if can_retry else first_turn).wait()
         except TimeoutError:
             log.error("voice LLM did not start call %s in time", call.call_id)
             await finish("failed", "ai_unavailable")
@@ -399,6 +402,8 @@ def _build(websocket: _AttemptSocket, call: CallRecord, deps: Deps, scope: CallS
         await finish(reason)
 
     async def on_action(ev: ActionEvent):
+        nonlocal acted
+        acted = acted or ev.status == "executed"
         await store.add_action(call.call_id, ev.service, ev.entity_id, ev.status, ev.message)
         await send({"type": "action", "status": ev.status, "service": ev.service,
                     "entity_id": ev.entity_id, "message": ev.message})
