@@ -10,6 +10,7 @@ from datetime import datetime
 from fastapi import WebSocket
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
     EndFrame,
     InputAudioRawFrame,
     InputTransportMessageFrame,
@@ -279,6 +280,7 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
     assistant_idle = asyncio.Event()
     assistant_idle.set()
     first_turn = asyncio.Event()
+    bot_audio_played = asyncio.Event()  # the app has heard the AI: a later STT/TTS hiccup is survivable
 
     async def send(msg: dict):
         await worker.queue_frame(message_frame(msg))
@@ -373,12 +375,19 @@ def _build(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope,
         if frame.processor not in services:
             return
         # A cascaded STT/TTS recovers from some errors (Deepgram reconnects, one TTS utterance
-        # fails): the call goes on while the service stays usable and the AI has spoken.
-        if cascaded and not frame.fatal and frame.processor.is_usable and first_turn.is_set():
+        # fails): the call goes on while the service stays usable and the app has heard the AI.
+        if cascaded and not frame.fatal and frame.processor.is_usable and bot_audio_played.is_set():
             log.warning("recoverable voice service error on call %s: %s", call.call_id, frame.error)
             return
         log.error("voice service error on call %s: %s", call.call_id, frame.error)  # auth, quota, ...
         await finish("failed", "ai_unavailable")
+
+    worker.add_reached_upstream_filter((BotStartedSpeakingFrame,))
+
+    @worker.event_handler("on_frame_reached_upstream")
+    def _reached_upstream(_worker, frame):  # sync: set before a later error's handler runs
+        if isinstance(frame, BotStartedSpeakingFrame):
+            bot_audio_played.set()
 
     @worker.event_handler("on_idle_timeout")
     async def _idle(_worker):

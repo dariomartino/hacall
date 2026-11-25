@@ -3,6 +3,7 @@ import asyncio
 from types import SimpleNamespace
 
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
     InputAudioRawFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
@@ -35,6 +36,7 @@ class FakeRealtimeLLM(FrameProcessor):
         self._started = False
         self._stops = 0
         self.audio_frames = 0
+        self.bot_started = 0
         self._tick = asyncio.Event()
 
     def register_function(self, name, handler):
@@ -56,6 +58,8 @@ class FakeRealtimeLLM(FrameProcessor):
             self._stops += 1
         elif isinstance(frame, InputAudioRawFrame):
             self.audio_frames += 1
+        elif isinstance(frame, BotStartedSpeakingFrame) and direction == UP:
+            self.bot_started += 1
         self._tick.set()
 
     async def _until(self, pred):

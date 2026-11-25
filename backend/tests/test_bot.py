@@ -12,6 +12,7 @@ from pipecat.frames.frames import (
     InputAudioRawFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    TTSAudioRawFrame,
     TTSTextFrame,
 )
 from pipecat.frames.frames import TranscriptionFrame
@@ -619,15 +620,23 @@ def test_cascaded_critical_action_uses_transcriber():
         stt = FakeSTT()
 
 
-def run_with_tts_error(error_kw, before_first_turn=False):
-    """A cascaded call whose TTS reports one error; returns (messages, end_reason)."""
+def run_with_tts_error(error_kw, ai="audio"):
+    """A cascaded call whose TTS reports one error; returns (messages, end_reason).
+
+    ai: what the AI has done before the error: "audio" (its voice was played), "text" (its turn
+    started but no audio reached the app) or None (nothing yet).
+    """
     tts = PassThrough()
 
     async def script(llm):
-        if not before_first_turn:
+        if ai:
             await llm.say("Ciao Dario")
-            # App audio passes only once the AI's first turn has started (same handler).
+            # App audio passes only once the AI's turn has started (same handler as first_turn).
             await llm._until(lambda: llm.audio_frames > 0)
+        if ai == "audio":
+            await llm.push_frame(TTSAudioRawFrame(audio=bytes(4800), sample_rate=24000, num_channels=1))
+            # The output's BotStartedSpeakingFrame went upstream ahead of the error, on the same path.
+            await llm._until(lambda: llm.bot_started > 0)
         await tts.push_error("Error: TTS request failed (status 429)", **error_kw)
         await llm.say("Ecco")
         await llm.call("end_call")
@@ -636,7 +645,7 @@ def run_with_tts_error(error_kw, before_first_turn=False):
         while (m := ws_.receive())["type"] != "websocket.close":
             if m.get("text"):
                 msgs.append(json.loads(m["text"]))
-                if msgs[-1]["type"] == "transcript" and len([x for x in msgs if x["type"] == "transcript"]) == 1:
+                if [x["type"] for x in msgs].count("transcript") == 1 and msgs[-1]["type"] == "transcript":
                     ws_.send_bytes(SPEECH)
         return True
 
@@ -661,6 +670,7 @@ def test_fatal_or_unusable_error_ends_call():
 
 
 def test_error_before_first_turn_ends_call():
-    msgs, reason = run_with_tts_error({}, before_first_turn=True)
-    assert {"type": "hangup", "reason": "ai_unavailable"} in msgs
-    assert reason == "failed"
+    for ai in (None, "text"):  # "text": the turn started, but the TTS never produced audio
+        msgs, reason = run_with_tts_error({}, ai=ai)
+        assert {"type": "hangup", "reason": "ai_unavailable"} in msgs, ai
+        assert reason == "failed", ai
