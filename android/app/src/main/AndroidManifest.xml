@@ -56,6 +56,16 @@
             android:name=".service.CallActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".service.AlertActionReceiver"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.alert.SuppressConfirmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.HACall.Dialog" />
+
         <!-- Active Call Activity with Full-Screen Lockscreen Capabilities -->
         <activity
             android:name=".ui.call.ActiveCallActivity"

@@ -7,6 +7,7 @@ import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.BackendApi
 import com.dario.hacall.network.CallDetailDto
 import com.dario.hacall.network.CallDto
+import com.dario.hacall.network.RequestDto
 import com.dario.hacall.network.backendErrorMessage
 import com.dario.hacall.network.sharedHttpClient
 import kotlinx.coroutines.CancellationException
@@ -43,6 +44,7 @@ private suspend fun UserPreferences.api(factory: ApiFactory, io: CoroutineDispat
 
 data class HistoryUiState(
     val calls: List<CallDto> = emptyList(),
+    val requests: List<RequestDto> = emptyList(),
     val loading: Boolean = false,
     val endReached: Boolean = false,
     val error: String? = null
@@ -62,6 +64,19 @@ class CallHistoryViewModel(
     fun refresh() {
         _uiState.update { HistoryUiState() }
         loadMore()
+        loadRequests()
+    }
+
+    // Best effort: a failure just leaves the Segnalazioni section empty (the calls load reports errors).
+    private fun loadRequests() {
+        viewModelScope.launch {
+            try {
+                val r = prefs.api(apiFactory, io).requests(20, 0)
+                _uiState.update { it.copy(requests = r) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+            }
+        }
     }
 
     fun loadMore() {

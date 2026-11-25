@@ -106,6 +106,23 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
 
+        val data = remoteMessage.data
+        val notifier = CallNotificationManager.getInstance(applicationContext)
+        when (data["type"]) {
+            "alert" -> { parseAlert(data)?.let(notifier::showAlert); return }
+            "alert_cancel" -> { data["request_id"]?.let(notifier::cancelRequest); return }
+            "missed" -> {
+                val id = data["request_id"]; val title = data["title"]
+                if (!id.isNullOrBlank() && !title.isNullOrBlank()) notifier.showRequestMissed(id, title)
+                return
+            }
+            "result" -> {
+                val id = data["request_id"]; val title = data["title"]
+                if (!id.isNullOrBlank() && !title.isNullOrBlank()) notifier.showRequestResult(id, title, data["text"].orEmpty())
+                return
+            }
+        }
+
         val call = parseIncomingCall(remoteMessage.data, System.currentTimeMillis(), recentCallIds) ?: return
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager

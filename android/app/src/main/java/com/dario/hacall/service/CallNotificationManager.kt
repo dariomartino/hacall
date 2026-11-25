@@ -24,6 +24,7 @@ import androidx.core.app.Person
 import androidx.core.graphics.drawable.IconCompat
 import com.dario.hacall.R
 import com.dario.hacall.ui.MainActivity
+import com.dario.hacall.ui.alert.SuppressConfirmActivity
 import com.dario.hacall.ui.call.ActiveCallActivity
 
 class CallNotificationManager private constructor(private val context: Context) {
@@ -41,6 +42,12 @@ class CallNotificationManager private constructor(private val context: Context) 
         const val CHANNEL_ID_INCOMING = "ha_incoming_ring"
         const val CHANNEL_ID_ACTIVE = "ha_active_calls"
         const val CHANNEL_ID_MISSED = "ha_missed_calls"
+
+        const val CHANNEL_ID_ALERTS = "alerts"
+        const val CHANNEL_ID_ALERTS_INFO = "alerts_info"
+
+        /** Stable per request; above the fixed ids and the call ids. */
+        fun requestNotificationId(requestId: String) = 10_000 + (requestId.hashCode() and 0x7fffffff) % 900_000
 
         const val NOTIFICATION_ID_ACTIVE = 1001
         const val NOTIFICATION_ID_MIC_PERMISSION = 1002
@@ -86,8 +93,88 @@ class CallNotificationManager private constructor(private val context: Context) 
                 description = context.getString(R.string.channel_missed_call_desc)
             }
 
-            notificationManager.createNotificationChannels(listOf(incomingChannel, activeChannel, missedChannel))
+            val alertsChannel = NotificationChannel(CHANNEL_ID_ALERTS, "Segnalazioni", NotificationManager.IMPORTANCE_HIGH)
+            val alertsInfoChannel = NotificationChannel(CHANNEL_ID_ALERTS_INFO, "Segnalazioni informative", NotificationManager.IMPORTANCE_DEFAULT)
+
+            notificationManager.createNotificationChannels(
+                listOf(incomingChannel, activeChannel, missedChannel, alertsChannel, alertsInfoChannel)
+            )
         }
+    }
+
+    private fun requestAction(requestId: String, action: String, label: String): NotificationCompat.Action {
+        val intent = Intent(context, AlertActionReceiver::class.java).apply {
+            this.action = AlertActionReceiver.ACTION_RESPOND
+            putExtra(AlertActionReceiver.EXTRA_REQUEST_ID, requestId)
+            putExtra(AlertActionReceiver.EXTRA_ACTION, action)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context, (requestId + "_" + action).hashCode(), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Action.Builder(0, label, pi).build()
+    }
+
+    /** Alert with Chiamami/Ignora/(Gestisci tu)/Non segnalare più; later result/missed/cancel reuse the same id. */
+    fun showAlert(alert: Alert) {
+        val suppress = PendingIntent.getActivity(
+            context, (alert.requestId + "_suppress").hashCode(),
+            Intent(context, SuppressConfirmActivity::class.java).apply {
+                putExtra(AlertActionReceiver.EXTRA_REQUEST_ID, alert.requestId)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val urgent = alert.level != "info"
+        val builder = NotificationCompat.Builder(context, if (urgent) CHANNEL_ID_ALERTS else CHANNEL_ID_ALERTS_INFO)
+            .setSmallIcon(R.drawable.ic_call)
+            .setContentTitle(alert.title)
+            .setContentText(alert.context)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(alert.context))
+            .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .addAction(requestAction(alert.requestId, "call", "Chiamami"))
+            .addAction(requestAction(alert.requestId, "ignore", "Ignora"))
+        if (alert.canHandle) builder.addAction(requestAction(alert.requestId, "handle", "Gestisci tu"))
+        builder.addAction(NotificationCompat.Action.Builder(0, "Non segnalare più", suppress).build())
+        notificationManager?.notify(requestNotificationId(alert.requestId), builder.build())
+    }
+
+    fun cancelRequest(requestId: String) {
+        notificationManager?.cancel(requestNotificationId(requestId))
+    }
+
+    /** Persistent (not auto-cancel) with a Richiama button. */
+    fun showRequestMissed(requestId: String, title: String) {
+        val n = NotificationCompat.Builder(context, CHANNEL_ID_MISSED)
+            .setSmallIcon(R.drawable.ic_call_missed)
+            .setContentTitle("${context.getString(R.string.call_missed_title)}: $title")
+            .addAction(requestAction(requestId, "call", "Richiama"))
+            .setAutoCancel(false)
+            .build()
+        notificationManager?.notify(requestNotificationId(requestId), n)
+    }
+
+    fun showRequestResult(requestId: String, title: String, text: String) {
+        val n = NotificationCompat.Builder(context, CHANNEL_ID_ALERTS_INFO)
+            .setSmallIcon(R.drawable.ic_call)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .build()
+        notificationManager?.notify(requestNotificationId(requestId), n)
+    }
+
+    /** Separate id so the alert and its buttons stay available for a retry. */
+    fun showRespondFailed(requestId: String) {
+        val n = NotificationCompat.Builder(context, CHANNEL_ID_ALERTS)
+            .setSmallIcon(R.drawable.ic_call_missed)
+            .setContentTitle("Non riuscito, riprova")
+            .setAutoCancel(true)
+            .setTimeoutAfter(30_000)
+            .build()
+        notificationManager?.notify(requestNotificationId(requestId) + 1_000_000, n)
     }
 
     /** Ringing notification (CallStyle with persona name/photo) plus the persona ringtone. */

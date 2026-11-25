@@ -34,6 +34,21 @@ fun CallHistoryScreen(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (state.requests.isNotEmpty()) {
+                item { Text("Segnalazioni", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+                items(state.requests, key = { "req-" + it.id }) { r ->
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(r.title.ifBlank { "Segnalazione" }, fontWeight = FontWeight.Bold)
+                            Text(
+                                listOf(r.level, r.status, r.outcome).filter { !it.isNullOrBlank() }.joinToString(" - "),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+                item { Text("Chiamate", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            }
             items(state.calls, key = { it.callId }) { call ->
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable { onOpenCall(call.callId) },

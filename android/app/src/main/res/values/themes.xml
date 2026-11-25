@@ -8,4 +8,5 @@
     </style>
 
     <style name="Theme.HACall.FullScreenCall" parent="Theme.HACall" />
+    <style name="Theme.HACall.Dialog" parent="android:Theme.Material.Dialog.NoActionBar" />
 </resources>

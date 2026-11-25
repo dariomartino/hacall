@@ -96,6 +96,19 @@ data class CallDetailDto(
 )
 @Serializable private data class TestCallResp(@SerialName("call_id") val callId: String)
 @Serializable private data class DeclineReq(val reason: String)
+@Serializable private data class RespondReq(val action: String)
+
+@Serializable
+data class RequestDto(
+    val id: String,
+    val title: String = "",
+    val context: String = "",
+    val level: String = "",
+    val status: String = "",
+    val outcome: String? = null,
+    @SerialName("created_at") val createdAt: Double = 0.0,
+    @SerialName("call_id") val callId: String? = null
+)
 
 class BackendApi(
     baseUrl: String,
@@ -157,6 +170,14 @@ class BackendApi(
 
     suspend fun calls(limit: Int, offset: Int): List<CallDto> =
         json.decodeFromString(ListSerializer(CallDto.serializer()), execute("GET", "/api/calls?limit=$limit&offset=$offset"))
+
+    /** action: call | ignore | handle | suppress. */
+    suspend fun respond(requestId: String, action: String) {
+        execute("POST", "/api/requests/$requestId/respond", json.encodeToString(RespondReq(action)))
+    }
+
+    suspend fun requests(limit: Int, offset: Int): List<RequestDto> =
+        json.decodeFromString(ListSerializer(RequestDto.serializer()), execute("GET", "/api/requests?limit=$limit&offset=$offset"))
 
     suspend fun call(id: String): CallDetailDto =
         json.decodeFromString(execute("GET", "/api/calls/$id"))
