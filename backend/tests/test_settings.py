@@ -142,3 +142,15 @@ def test_fallback_must_exist_if_set(tmp_path):
 def test_unavailable_default_loads_and_logs(tmp_path, caplog):
     load_settings(write_options(tmp_path, voice_profiles=[GEMINI], default_voice_profile="gemini"), {})
     assert "gemini" in caplog.text and "google_api_key mancante" in caplog.text
+
+
+def test_blank_optional_profile_fields_are_none(tmp_path):
+    # The add-on UI stores unset options as "": they must mean "use the default".
+    blank = {"name": "g", "type": "gemini_live", "model": "", "voice": "", "stt": "", "stt_model": "",
+             "llm": "", "llm_model": "", "llm_base_url": "", "llm_api_key": "", "tts": "",
+             "tts_voice": "", "tts_base_url": ""}
+    s = load_settings(write_options(tmp_path, voice_profiles=[blank, {**PROFILE, "model": "", "voice": ""}],
+                                    default_voice_profile="g", google_api_key="k"), {})
+    g, o = s.voice_profiles
+    assert all(getattr(g, f) is None for f in blank if f not in ("name", "type"))
+    assert (o.model, o.voice) == ("gpt-realtime", "marin")

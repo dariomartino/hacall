@@ -28,6 +28,12 @@ class VoiceProfile(BaseModel):
     tts_base_url: str | None = None  # Piper HTTP
     language: str = "it"
 
+    @field_validator("model", "voice", "stt", "stt_model", "llm", "llm_model", "llm_base_url",
+                     "llm_api_key", "tts", "tts_voice", "tts_base_url", mode="before")
+    @classmethod
+    def _blank_is_none(cls, v):  # add-on UI stores an unset option as ""
+        return v or None
+
     @model_validator(mode="after")
     def _openai_defaults(self):  # options.json written before multi-provider omit these
         if self.type == "openai_realtime":

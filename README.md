@@ -30,13 +30,12 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 Esempio:
 
 ```yaml
-openai_api_key: "<la tua chiave OpenAI>"
+google_api_key: "<chiave AI Studio>"
 voice_profiles:
-  - name: "marin"
-    type: "openai_realtime"
-    model: "gpt-realtime"
-    voice: "marin"
-default_voice_profile: "marin"
+  - name: "gemini"
+    type: "gemini_live"
+    voice: "Puck"
+default_voice_profile: "gemini"
 allowed_services:
   - light.turn_on
   - light.turn_off
