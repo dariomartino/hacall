@@ -11,6 +11,7 @@ import com.dario.hacall.data.persona.TEMP_IMAGE_SUFFIX
 import com.dario.hacall.data.persona.savePersonaImage
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.BackendApi
+import com.dario.hacall.network.VoiceProfileDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,7 @@ import java.io.File
 
 data class PersonasUiState(
     val personas: List<PersonaEntity> = emptyList(),
-    val voiceProfiles: List<String> = emptyList(),
+    val voiceProfiles: List<VoiceProfileDto> = emptyList(),
     val message: String? = null
 )
 
@@ -56,8 +57,8 @@ class PersonasViewModel(
             try {
                 val key = withContext(io) { prefs.deviceKey } ?: return@launch
                 val url = prefs.userSettingsFlow.first().backendUrl
-                val names = apiFactory(url, key).voiceProfiles().profiles.map { it.name }
-                _uiState.update { it.copy(voiceProfiles = names) }
+                val profiles = apiFactory(url, key).voiceProfiles().profiles
+                _uiState.update { it.copy(voiceProfiles = profiles) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e // profiles are optional: editor falls back to "Predefinito"
             }

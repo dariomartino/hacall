@@ -97,9 +97,11 @@ private fun VoiceCard(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit
                     modifier = Modifier.menuAnchor().fillMaxWidth()
                 )
                 ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    state.voiceProfiles.forEach { name ->
+                    state.voiceProfiles.forEach { profile ->
+                        val name = profile.name
                         DropdownMenuItem(
-                            text = { Text(name) },
+                            enabled = profile.available,
+                            text = { Text(if (profile.available) name else "$name (${profile.error ?: "non disponibile"})") },
                             onClick = {
                                 onEvent(SettingsUiEvent.VoiceProfileSelected(name))
                                 expanded = false
@@ -107,6 +109,13 @@ private fun VoiceCard(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit
                         )
                     }
                 }
+            }
+            state.voiceProfiles.firstOrNull { it.name == state.defaultVoiceProfile && !it.available }?.let {
+                Text(
+                    "Profilo non disponibile: ${it.error ?: ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
             OutlinedButton(
                 onClick = { onEvent(SettingsUiEvent.TestCall) },

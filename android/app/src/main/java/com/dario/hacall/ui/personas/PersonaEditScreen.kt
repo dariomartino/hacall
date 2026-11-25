@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dario.hacall.data.persona.MAX_NAME_LEN
 import com.dario.hacall.data.persona.PersonaEntity
 import com.dario.hacall.data.persona.TEMP_IMAGE_SUFFIX
+import com.dario.hacall.network.VoiceProfileDto
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,7 +121,7 @@ fun PersonaEditScreen(viewModel: PersonasViewModel, personaId: String?, onBack: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VoiceDropdown(selected: String?, options: List<String>, onSelect: (String?) -> Unit) {
+private fun VoiceDropdown(selected: String?, options: List<VoiceProfileDto>, onSelect: (String?) -> Unit) {
     var open by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(open, { open = !open }) {
         OutlinedTextField(
@@ -130,9 +131,17 @@ private fun VoiceDropdown(selected: String?, options: List<String>, onSelect: (S
             modifier = Modifier.menuAnchor().fillMaxWidth()
         )
         ExposedDropdownMenu(open, { open = false }) {
-            (listOf<String?>(null) + options).forEach { name ->
-                DropdownMenuItem(text = { Text(name ?: "Predefinito") }, onClick = { onSelect(name); open = false })
+            DropdownMenuItem(text = { Text("Predefinito") }, onClick = { onSelect(null); open = false })
+            options.forEach { p ->
+                DropdownMenuItem(
+                    enabled = p.available,
+                    text = { Text(if (p.available) p.name else "${p.name} (${p.error ?: "non disponibile"})") },
+                    onClick = { onSelect(p.name); open = false }
+                )
             }
         }
+    }
+    options.firstOrNull { it.name == selected && !it.available }?.let {
+        Text("Profilo non disponibile: ${it.error ?: ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }

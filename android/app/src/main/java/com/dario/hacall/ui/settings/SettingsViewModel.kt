@@ -9,6 +9,7 @@ import com.dario.hacall.data.preferences.SecureStoreUnavailableException
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.BackendApi
 import com.dario.hacall.network.BackendException
+import com.dario.hacall.network.VoiceProfileDto
 import com.dario.hacall.service.fetchFcmToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -26,7 +27,7 @@ data class SettingsUiState(
     val backendUrl: String = DEFAULT_BACKEND_URL,
     val pairingCode: String = "",
     val paired: Boolean = false,
-    val voiceProfiles: List<String> = emptyList(),
+    val voiceProfiles: List<VoiceProfileDto> = emptyList(),
     val defaultVoiceProfile: String = "",
     val isBusy: Boolean = false,
     val feedbackMessage: String? = null
@@ -79,6 +80,7 @@ class SettingsViewModel(
             is SettingsUiEvent.BackendUrlChanged -> _uiState.update { it.copy(backendUrl = event.url) }
             is SettingsUiEvent.PairingCodeChanged -> _uiState.update { it.copy(pairingCode = event.code) }
             is SettingsUiEvent.VoiceProfileSelected -> {
+                if (_uiState.value.voiceProfiles.any { it.name == event.name && !it.available }) return
                 _uiState.update { it.copy(defaultVoiceProfile = event.name) }
                 viewModelScope.launch { userPreferences.updateDefaultVoiceProfile(event.name) }
             }
@@ -153,7 +155,7 @@ class SettingsViewModel(
                 val p = apiFactory(sanitizeUrl(_uiState.value.backendUrl), key()).voiceProfiles()
                 _uiState.update {
                     it.copy(
-                        voiceProfiles = p.profiles.map { v -> v.name },
+                        voiceProfiles = p.profiles,
                         defaultVoiceProfile = it.defaultVoiceProfile.ifBlank { p.default }
                     )
                 }

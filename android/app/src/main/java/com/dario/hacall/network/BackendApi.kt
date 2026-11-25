@@ -30,7 +30,15 @@ data class PersonaDto(
 )
 
 @Serializable
-data class VoiceProfileDto(val name: String, val type: String, val model: String, val voice: String)
+data class VoiceProfileDto(
+    val name: String,
+    val type: String,
+    val model: String,
+    val voice: String,
+    // Defaults keep older backends (without these fields) parsing as available.
+    val available: Boolean = true,
+    val error: String? = null
+)
 
 @Serializable
 data class VoiceProfilesDto(val profiles: List<VoiceProfileDto>, val default: String)

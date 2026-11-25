@@ -68,6 +68,18 @@ class BackendApiTest {
     }
 
     @Test
+    fun missingAvailabilityFieldDefaultsTrue() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """{"profiles":[{"name":"a","type":"openai","model":"m","voice":"v"},""" +
+                """{"name":"b","type":"x","model":"m","voice":"v","available":false,"error":"Chiave mancante"}],"default":"a"}"""))
+        val p = api().voiceProfiles().profiles
+        assertThat(p[0].available).isTrue()
+        assertThat(p[0].error).isNull()
+        assertThat(p[1].available).isFalse()
+        assertThat(p[1].error).isEqualTo("Chiave mancante")
+    }
+
+    @Test
     fun testCallSendsBodyAndReturnsId() = runTest {
         server.enqueue(MockResponse().setBody("""{"call_id":"c1"}"""))
         assertThat(api().testCall(null, "a")).isEqualTo("c1")

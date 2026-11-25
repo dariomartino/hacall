@@ -103,7 +103,20 @@ class SettingsViewModelTest {
         assertThat(storedKey).isEqualTo("key1")
         assertThat(v.uiState.value.paired).isTrue()
         coVerify { pairedApi.putFcmToken("fcm-token") }
-        assertThat(v.uiState.value.voiceProfiles).containsExactly("a")
+        assertThat(v.uiState.value.voiceProfiles.map { it.name }).containsExactly("a")
+    }
+
+    @Test
+    fun unavailableProfileNotSelectable() = runTest {
+        coEvery { pairedApi.voiceProfiles() } returns VoiceProfilesDto(
+            listOf(VoiceProfileDto("a", "openai", "m", "v"), VoiceProfileDto("b", "x", "m", "v", false, "Chiave mancante")), "a")
+        storedKey = "key1"
+        val v = vm()
+        v.onEvent(SettingsUiEvent.VoiceProfileSelected("b"))
+        coVerify(exactly = 0) { prefs.updateDefaultVoiceProfile("b") }
+        assertThat(v.uiState.value.defaultVoiceProfile).isNotEqualTo("b")
+        v.onEvent(SettingsUiEvent.VoiceProfileSelected("a"))
+        coVerify { prefs.updateDefaultVoiceProfile("a") }
     }
 
     @Test
