@@ -23,6 +23,8 @@ GEMINI_RULES_MODEL = "gemini-flash-latest"
 OPENAI_RULES_MODEL = "gpt-5-mini"
 EVENT = "ha_voice_call_request"
 LLM_TIMEOUT = 90.0
+TRIGGER_TYPES = {"state", "numeric_state", "time", "time_pattern", "sun", "zone", "template", "event"}
+OWN_EVENTS = {EVENT, "ha_voice_call_ended"}
 REQUEST_KEYS = ("title", "context", "level", "entities", "allowed_actions", "resolved_when")
 
 
@@ -170,6 +172,14 @@ async def _check(ha: HAClient, d: dict) -> str | None:
     for k, t in (("alias", str), ("summary", str), ("triggers", list), ("conditions", list), ("request", dict)):
         if not isinstance(d.get(k), t) or (t is not list and not d[k]) or (k == "triggers" and not d[k]):
             return f"campo '{k}' mancante o non valido"
+    for t in d["triggers"]:
+        kind = t.get("trigger", t.get("platform")) if isinstance(t, dict) else None
+        if not isinstance(kind, str) or kind not in TRIGGER_TYPES:
+            return (f"tipo di trigger non ammesso: {kind!r}; usa solo "
+                    + ", ".join(sorted(TRIGGER_TYPES)))
+        ev = t.get("event_type")
+        if kind == "event" and OWN_EVENTS & {e for e in (ev if isinstance(ev, list) else [ev]) if isinstance(e, str)}:
+            return "un trigger non può usare gli eventi di HA Voice Call (la regola chiamerebbe sé stessa)"
     known = {s["entity_id"] for s in ha.all_states()}
     if unknown := sorted(_entity_ids([d["triggers"], d["conditions"], d["request"]]) - known):
         return "entità inesistenti in Home Assistant: " + ", ".join(unknown)

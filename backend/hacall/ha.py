@@ -132,7 +132,7 @@ class HAClient:
                 if r.status >= 400:
                     raise HAError(f"http {r.status}")
                 return await r.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:  # ValueError: bad JSON body
             raise HAError(f"rest failed: {e}")
 
     async def _command(self, msg: dict):

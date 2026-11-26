@@ -45,19 +45,26 @@ async def create_automation(ha: HAClient, config: dict) -> Rule:
     rid = uuid.uuid4().hex
     label = await ensure_label(ha)
     await ha.rest("POST", f"/config/automation/config/{rid}", config)
-    entry = None
-    for _ in range(int(REGISTER_TIMEOUT / REGISTER_POLL)):
-        entry = await _entry(ha, rid)
-        if entry:
-            break
-        await asyncio.sleep(REGISTER_POLL)
-    if not entry:
-        raise HAError("automation_not_registered")
-    labels = list(entry.get("labels") or [])
-    if label not in labels:
-        labels.append(label)
-    await ha.command({"type": "config/entity_registry/update", "entity_id": entry["entity_id"],
-                      "labels": labels})
+    try:
+        entry = None
+        for _ in range(int(REGISTER_TIMEOUT / REGISTER_POLL)):
+            entry = await _entry(ha, rid)
+            if entry:
+                break
+            await asyncio.sleep(REGISTER_POLL)
+        if not entry:
+            raise HAError("automation_not_registered")
+        labels = list(entry.get("labels") or [])
+        if label not in labels:
+            labels.append(label)
+        await ha.command({"type": "config/entity_registry/update", "entity_id": entry["entity_id"],
+                          "labels": labels})
+    except Exception:
+        try:  # never leave an unlabeled automation the app cannot see or delete
+            await ha.rest("DELETE", f"/config/automation/config/{rid}")
+        except HAError:
+            pass
+        raise
     return _rule(ha, rid, entry["entity_id"], config)
 
 
@@ -79,7 +86,9 @@ async def list_rules(ha: HAClient) -> list[Rule]:
     for e in await _labeled(ha):
         try:
             cfg = await ha.rest("GET", f"/config/automation/config/{e['unique_id']}")
-        except HAError:
+        except HAError as err:
+            if str(err) != "http 404":
+                raise
             continue  # YAML-defined or just deleted: no editable config
         rules.append(_rule(ha, e["unique_id"], e["entity_id"], cfg or {}))
     return rules

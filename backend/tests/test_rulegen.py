@@ -106,6 +106,28 @@ async def test_draft_rejects_bad_request_fields(ha):
         await rulegen.generate_draft(ha, FakeLLM({"alias": "a"}, {"alias": "a"}), "x", None, None)
 
 
+@pytest.mark.parametrize("trigger, needle", [
+    ({"trigger": "webhook", "webhook_id": "x"}, "webhook"),
+    ({"platform": "mqtt", "topic": "x"}, "mqtt"),
+    ({"trigger": "event", "event_type": "ha_voice_call_request"}, "HA Voice Call"),
+    ({"trigger": "event", "event_type": ["x", "ha_voice_call_ended"]}, "HA Voice Call"),
+])
+async def test_draft_rejects_disallowed_triggers(ha, trigger, needle):
+    bad = {**GOOD, "triggers": [trigger]}
+    llm = FakeLLM(bad, bad)
+    with pytest.raises(rulegen.RuleError) as e:
+        await rulegen.generate_draft(ha, llm, "x", None, None)
+    assert needle in e.value.message_it
+    assert len(llm.calls) == 2 and needle in llm.calls[1][1]
+
+
+async def test_draft_accepts_legacy_platform_and_other_events(ha):
+    for trig in ({"platform": "state", "entity_id": "binary_sensor.porta", "to": "on"},
+                 {"trigger": "event", "event_type": "zha_event"}):
+        d = await rulegen.generate_draft(ha, FakeLLM({**GOOD, "triggers": [trig]}), "x", None, None)
+        assert d.automation["triggers"] == [trig]
+
+
 def _settings(**keys):
     return Settings(pairing_code="1", voice_profiles=[VoiceProfile(name="g", type="gemini_live")],
                     default_voice_profile="g", ha_url="h", ha_token="t", **keys)

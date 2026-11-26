@@ -25,6 +25,8 @@ class FakeHA:
         self.validate_error: str | None = None
         self.new_entity_labels: list[str] = []
         self.hang_next: str | None = None
+        self.fail_type: str | None = None  # WS command type answered with an error, once
+        self.rest_override: tuple[int, str] | None = None  # (status, body) for automation config REST, once
         self._conns: list[web.WebSocketResponse] = []
         self._subs: list[tuple[web.WebSocketResponse, int, str]] = []
         app = web.Application()
@@ -84,6 +86,9 @@ class FakeHA:
         if request.headers.get("Authorization") != f"Bearer {self.token}":
             return web.Response(status=401)
         aid = request.match_info["id"]
+        if self.rest_override:
+            (status, body), self.rest_override = self.rest_override, None
+            return web.Response(status=status, text=body)
         if request.method == "GET":
             if aid not in self.automation_configs:
                 return web.Response(status=404)
@@ -130,6 +135,11 @@ class FakeHA:
         mid, t = m["id"], m["type"]
         if self.hang_next == t:
             self.hang_next = None
+            return
+        if self.fail_type == t:
+            self.fail_type = None
+            await ws.send_json({"id": mid, "type": "result", "success": False,
+                                "error": {"code": "unknown_error", "message": "boom"}})
             return
         ok = {"id": mid, "type": "result", "success": True, "result": None}
         if t == "get_states":

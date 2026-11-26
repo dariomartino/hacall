@@ -73,7 +73,8 @@ async def test_piper_error_status_is_a_nonfatal_error():
     finally:
         await server.close()
     errors = [f for f in up if isinstance(f, ErrorFrame)]
-    assert [e.error for e in errors if "500" in e.error] == ["Piper HTTP 500: voice not found"]
+    # Match on our prefix: Pipecat's "TTS context <uuid4> ..." error can contain "500" by chance.
+    assert [e.error for e in errors if e.error.startswith("Piper")] == ["Piper HTTP 500: voice not found"]
     assert not any(e.fatal for e in errors)  # the other one is Pipecat's "completed with no audio"
     assert tts.is_usable  # the next utterance is tried again
     assert not any(isinstance(f, TTSAudioRawFrame) for f in down)

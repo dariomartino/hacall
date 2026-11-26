@@ -89,3 +89,38 @@ async def test_rest_error_status_raises(ha, fake_ha):
     fake_ha.token = "other"
     with pytest.raises(HAError, match="http 401"):
         await ha.rest("GET", "/config/automation/config/x")
+
+
+@pytest.mark.parametrize("fail", ["config/entity_registry/update", "config/entity_registry/list"])
+async def test_create_failure_after_post_deletes_config(ha, fake_ha, fail):
+    await au.ensure_label(ha)
+    fake_ha.fail_type = fail
+    with pytest.raises(HAError):
+        await au.create_automation(ha, CFG)
+    assert fake_ha.automation_configs == {} and fake_ha.entity_registry == []
+
+
+async def test_create_registration_timeout_deletes_config(ha, fake_ha, monkeypatch):
+    async def never(*a):
+        return None
+    monkeypatch.setattr(au, "_entry", never)
+    monkeypatch.setattr(au, "REGISTER_TIMEOUT", 0.5)
+    with pytest.raises(HAError, match="automation_not_registered"):
+        await au.create_automation(ha, CFG)
+    assert fake_ha.automation_configs == {}
+
+
+async def test_list_rules_skips_only_404(ha, fake_ha):
+    r = await au.create_automation(ha, CFG)
+    del fake_ha.automation_configs[r.id]  # YAML-defined: config GET is 404
+    assert await au.list_rules(ha) == []
+    fake_ha.automation_configs[r.id] = CFG
+    fake_ha.rest_override = (500, "")
+    with pytest.raises(HAError, match="http 500"):
+        await au.list_rules(ha)
+
+
+async def test_rest_bad_json_is_ha_error(ha, fake_ha):
+    fake_ha.rest_override = (200, "<html>not json</html>")
+    with pytest.raises(HAError, match="rest failed"):
+        await ha.rest("GET", "/config/automation/config/x")

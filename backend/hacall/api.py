@@ -254,15 +254,23 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         except HAError:
             raise HTTPException(502, "ha_unavailable")
         st.drafts.put(d)
-        level = d.automation["actions"][0]["event_data"].get("level", "normale")
-        return {"draft_id": d.id, "summary": d.summary, "alias": d.alias, "level": level, "yaml": d.yaml}
+        data = d.automation["actions"][0]["event_data"]
+        actions = [{"service": a.get("service"), "entity_id": a.get("entity_id"), "auto_ok": bool(a.get("auto_ok"))}
+                   for a in data.get("allowed_actions") or []]
+        return {"draft_id": d.id, "summary": d.summary, "alias": d.alias, "level": data.get("level", "normale"),
+                "yaml": d.yaml, "actions": actions}
 
     @app.post("/api/rules", status_code=201)
     async def create_rule(body: CreateRuleBody, dev: Dev, request: Request):
         st = request.app.state
         if not (d := st.drafts.pop(body.draft_id)):
             raise HTTPException(404, "not_found")
-        return asdict(await _ha(automations.create_automation(st.deps.ha, d.automation)))
+        try:
+            rule = await automations.create_automation(st.deps.ha, d.automation)
+        except HAError:
+            st.drafts.put(d)  # nothing was created: let the user retry the same draft
+            raise HTTPException(502, "ha_unavailable")
+        return asdict(rule)
 
     @app.get("/api/rules")
     async def list_rules(dev: Dev, request: Request):

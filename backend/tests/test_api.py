@@ -579,6 +579,7 @@ def test_draft_then_create_rule(env, monkeypatch):
     assert r.status_code == 200
     d = r.json()
     assert d["level"] == "urgente" and d["alias"] == "Porta aperta" and "binary_sensor.porta" in d["yaml"]
+    assert d["actions"] == []
     assert env.ha.automation_configs == {}
     r = c.post("/api/rules", json={"draft_id": d["draft_id"]}, headers=h)
     assert r.status_code == 201 and r.json()["alias"] == "Porta aperta"
@@ -638,3 +639,24 @@ def test_toggle_and_delete_rule(env, monkeypatch):
     assert env.ha.service_calls[-1]["service"] == "turn_off"  # fake HA does not flip the state
     assert c.delete(f"/api/rules/{rid}", headers=h).status_code == 204
     assert c.get("/api/rules", headers=h).json() == []
+
+
+def test_draft_lists_allowed_actions(env, monkeypatch):
+    env.ha.add_state("light.ingresso", "off", {"friendly_name": "Luce"})
+    acts = [{"service": "light.turn_on", "entity_id": "light.ingresso", "auto_ok": True},
+            {"service": "light.turn_off", "entity_id": "light.ingresso"}]
+    c, h = rules_client(env, monkeypatch, {**RULE_DRAFT, "request": {**RULE_DRAFT["request"], "allowed_actions": acts}})
+    assert draft(c, h).json()["actions"] == [
+        {"service": "light.turn_on", "entity_id": "light.ingresso", "auto_ok": True},
+        {"service": "light.turn_off", "entity_id": "light.ingresso", "auto_ok": False}]
+
+
+def test_create_502_leaves_no_automation_and_keeps_draft(env, monkeypatch):
+    c, h = rules_client(env, monkeypatch, RULE_DRAFT)
+    did = draft(c, h).json()["draft_id"]
+    env.ha.fail_type = "config/entity_registry/update"
+    r = c.post("/api/rules", json={"draft_id": did}, headers=h)
+    assert r.status_code == 502 and r.json()["detail"] == "ha_unavailable"
+    assert env.ha.automation_configs == {}
+    r = c.post("/api/rules", json={"draft_id": did}, headers=h)
+    assert r.status_code == 201 and list(env.ha.automation_configs) == [r.json()["id"]]
