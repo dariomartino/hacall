@@ -327,11 +327,14 @@ Le entità elencate all'AI sono quelle esposte ad Assist (Impostazioni → Assis
 
 ## Creare una regola dall'app
 
-Dall'app apri **Regole** (elenco) → **Nuova regola**, descrivi in parole cosa vuoi (ad esempio "chiamami se la porta del garage resta aperta più di 10 minuti"; ci sono 6 esempi da toccare) e premi **Genera**. L'app mostra il riassunto e il YAML dell'automazione: se va bene **Crea regola**, altrimenti scrivi cosa cambiare e premi **Aggiorna**. **Modifica** riapre una regola esistente con la stessa procedura.
+Dall'app apri **Regole** (elenco) → pulsante **+** (Nuova regola), descrivi in parole cosa vuoi (ad esempio "chiamami se la porta del garage resta aperta più di 10 minuti"; ci sono 6 esempi da toccare) e premi **Genera**. Mentre l'AI lavora l'app mostra "Sto preparando la regola…" (può volerci fino a un paio di minuti). L'anteprima mostra nome, livello, riassunto, le azioni possibili (quelle segnate "eseguibile con Gestisci tu" si possono eseguire dal pulsante "Gestisci tu" della notifica, senza chiamata) e il YAML (**Mostra YAML**). Se va bene premi **Crea regola**, altrimenti scrivi nel campo, che si svuota dopo ogni bozza, solo cosa cambiare e premi **Modifica**.
+
+Nell'elenco **Regole**: l'interruttore attiva o disattiva la regola, il cestino (o una pressione lunga) la elimina, un tocco ne mostra il YAML, **Aggiorna** ricarica l'elenco. L'app non modifica una regola già creata: per cambiarla creane una nuova oppure modificala in Home Assistant.
 
 - L'automazione è scritta da un LLM: Gemini (`gemini-flash-latest`) se `google_api_key` è impostata, altrimenti OpenAI (`gpt-5-mini`) con `openai_api_key`. Senza nessuna delle due la generazione risponde 503 `rules_llm_unavailable`. L'opzione `rules_model` cambia il modello.
 - Le azioni dell'automazione sono sempre e solo l'evento `ha_voice_call_request`, costruito dal backend: l'LLM sceglie solo trigger, condizioni e contenuto della richiesta, mai altre azioni.
 - Le entità devono esistere in Home Assistant, e Home Assistant valida trigger e condizioni; se qualcosa non torna l'app mostra il motivo.
+- Trigger ammessi: `state`, `numeric_state`, `time`, `time_pattern`, `sun`, `zone`, `template`, `event`. Un trigger `event` non può usare `ha_voice_call_request` o `ha_voice_call_ended` (la regola chiamerebbe sé stessa).
 - Le regole create hanno l'etichetta `ha_voice_call`. L'elenco dell'app mostra le automazioni con quell'etichetta, comprese quelle scritte a mano.
 - Puoi modificarle o eliminarle anche in Home Assistant: Impostazioni → Automazioni, filtro etichetta `ha_voice_call`.
 
