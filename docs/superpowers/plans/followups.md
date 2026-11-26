@@ -79,3 +79,8 @@ Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere n
 - Task V5: minor (deferred): dangling colon when error null in warning; persona editor guard UI-only
 - Final: parked — confirm_model shared by Gemini/OpenAI transcribers; mismatch fails closed with clear log — Ruling: documented, split later — cost if wrong: all confirmations rejected until config fixed.
 - Final: parked — PIPECAT_LIVE_DEFAULT/confirm default constants duplicated, stale on pipecat upgrade — Ruling: deferred — cost if wrong: misleading diagnostic after upgrade.
+
+## Fase 4 — follow-up minori (2026-11-26)
+- rulegen: indicare nel prompt l'allowlist dei trigger (oggi l'LLM la scopre solo dall'errore al retry).
+- automations.create_automation: se il DELETE di pulizia fallisce, create_rule rimette comunque la bozza (possibile duplicato invisibile); POST fuori dal try (timeout dopo scrittura ⇒ niente pulizia).
+- info non deduplicate (regola info che oscilla ⇒ notifiche ripetute).
