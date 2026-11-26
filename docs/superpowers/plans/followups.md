@@ -84,3 +84,16 @@ Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere n
 - rulegen: indicare nel prompt l'allowlist dei trigger (oggi l'LLM la scopre solo dall'errore al retry).
 - automations.create_automation: se il DELETE di pulizia fallisce, create_rule rimette comunque la bozza (possibile duplicato invisibile); POST fuori dal try (timeout dopo scrittura ⇒ niente pulizia).
 - info non deduplicate (regola info che oscilla ⇒ notifiche ripetute).
+
+## Fase 5 — decisioni e follow-up (2026-11-26)
+- Ruling: away_left_on resolves when someone is home (items not tracked) — cost: an item left on after return isn't reported.
+- Ruling: Sentinel proposes no allowed_actions — cost: no "Gestisci tu" for Sentinel alerts.
+- Ruling: triage fails open (no LLM/budget/error ⇒ pass at detector level) — cost: possibly extra notifications.
+- Ruling: resolved_when can't express "available again"/"anyone home"/battery recovered — S2 adds Escalation.resolve_key(dedupe_key) and the engine closes a sentinel request when its detector no longer produces that key on 2 consecutive evaluations (resolved_when kept as a fast path) — cost if wrong: closes up to ~2 min late.
+- Ruling: S2 clips titles to 120 and contexts to 2000 before submit.
+- Ruling: "away" = person state != "home" (named zones like Lavoro count as away), deviating from plan's "not_home" — reasonable-person reading of "nobody home" — cost if wrong: away alerts while a person is in a zone flagged as home-like.
+- Ruling: info candidates skip triage (can never call; saves budget).
+- Ruling: unknown/unavailable person states count as not away (HA restart must not look like everyone left) — cost: away alerts delayed while presence is unknown.
+- engine: _run prende _triage_lock anche senza candidati in attesa (attesa inutile dietro triage lente).
+- engine: chiave con entità cancellata da HA non si chiude mai (manca commento shortcut).
+- unità di misura potenza ignorata (kW/mW); modalità hvac non tradotta nel contesto.
