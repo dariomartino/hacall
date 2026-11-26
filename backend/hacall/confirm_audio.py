@@ -48,7 +48,7 @@ def _wav(pcm16_16k: bytes) -> bytes:
 
 class GeminiTranscriber:
     def __init__(self, api_key: str, model: str = GEMINI_TRANSCRIBE_MODEL):
-        self._client = genai.Client(api_key=api_key)
+        self._client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
         self._model = model
 
     async def transcribe(self, pcm16_16k: bytes) -> str:

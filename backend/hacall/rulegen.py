@@ -47,7 +47,7 @@ def _as_dict(text: str | None) -> dict:
 
 class GeminiTextLLM:
     def __init__(self, api_key: str, model: str = GEMINI_RULES_MODEL):
-        self._client = genai.Client(api_key=api_key)
+        self._client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})  # v1 (the SDK default) lacks the Live and -latest models
         self._model = model
 
     async def json(self, system: str, user: str) -> dict:

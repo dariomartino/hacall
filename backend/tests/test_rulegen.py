@@ -152,3 +152,8 @@ def test_draft_store_ttl_and_eviction():
         s.put(mk(i))
     assert s.get("0") is None and s.get("1") is not None and s.get("20") is not None
     assert s.pop("1").id == "1" and s.pop("1") is None and s.get("1") is None
+
+
+def test_gemini_text_llm_uses_v1beta():
+    from hacall.rulegen import GeminiTextLLM
+    assert GeminiTextLLM("AIza-test")._client._api_client._http_options.api_version == "v1beta"
