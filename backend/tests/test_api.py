@@ -539,3 +539,102 @@ def test_requests_list_api(env):
         assert set(out[0]) == {"id", "title", "context", "level", "status", "outcome", "created_at", "call_id"}
         assert c.post(f"/api/requests/{r.id}/respond", json={"action": "ignore"}, headers=h).json() == {"status": "ignored"}
         assert c.get("/api/requests", headers=h).json()[0]["outcome"] == "Ignorata"
+
+
+# ---- rules API ----
+
+RULE_DRAFT = {
+    "alias": "Porta aperta", "summary": "Ti chiamo se la porta resta aperta.",
+    "triggers": [{"trigger": "state", "entity_id": "binary_sensor.porta", "to": "on", "for": {"minutes": 10}}],
+    "conditions": [],
+    "request": {"title": "Porta aperta", "context": "Aperta da 10 minuti.", "level": "urgente",
+                "entities": ["binary_sensor.porta"], "allowed_actions": [], "resolved_when": []},
+}
+
+
+class _TextLLM:
+    def __init__(self, *replies):
+        self.replies = list(replies)
+
+    async def json(self, system, user):
+        return self.replies.pop(0)
+
+
+def rules_client(env, monkeypatch, *replies, llm=True):
+    env.ha.add_state("binary_sensor.porta", "off", {"friendly_name": "Porta"})
+    fake = _TextLLM(*replies) if llm else None
+    monkeypatch.setattr("hacall.api.build_text_llm", lambda s: fake)
+    c = client(env)
+    c.__enter__()
+    return c, pair(c)
+
+
+def draft(c, h, text="chiamami se la porta resta aperta", **kw):
+    return c.post("/api/rules/draft", json={"text": text, **kw}, headers=h)
+
+
+def test_draft_then_create_rule(env, monkeypatch):
+    c, h = rules_client(env, monkeypatch, RULE_DRAFT)
+    r = draft(c, h)
+    assert r.status_code == 200
+    d = r.json()
+    assert d["level"] == "urgente" and d["alias"] == "Porta aperta" and "binary_sensor.porta" in d["yaml"]
+    assert env.ha.automation_configs == {}
+    r = c.post("/api/rules", json={"draft_id": d["draft_id"]}, headers=h)
+    assert r.status_code == 201 and r.json()["alias"] == "Porta aperta"
+    rid = r.json()["id"]
+    assert [x["id"] for x in c.get("/api/rules", headers=h).json()] == [rid]
+    g = c.get(f"/api/rules/{rid}", headers=h).json()
+    assert g["id"] == rid and "ha_voice_call_request" in g["yaml"]
+
+
+def test_create_consumes_draft_once(env, monkeypatch):
+    c, h = rules_client(env, monkeypatch, RULE_DRAFT)
+    did = draft(c, h).json()["draft_id"]
+    assert c.post("/api/rules", json={"draft_id": did}, headers=h).status_code == 201
+    assert c.post("/api/rules", json={"draft_id": did}, headers=h).status_code == 404
+    assert c.post("/api/rules", json={"draft_id": "nope"}, headers=h).status_code == 404
+    assert len(env.ha.automation_configs) == 1
+    assert draft(c, h, previous_draft_id="nope").status_code == 404
+
+
+def test_rules_api_refuses_unlabeled_automation(env, monkeypatch):
+    c, h = rules_client(env, monkeypatch)
+    env.ha.automation_configs["x1"] = {"alias": "Mia"}
+    env.ha.entity_registry.append({"entity_id": "automation.mia", "unique_id": "x1", "platform": "automation",
+                                   "device_id": None, "area_id": None, "labels": []})
+    env.ha.add_state("automation.mia", "on", {"id": "x1"})
+    assert c.get("/api/rules/x1", headers=h).status_code == 404
+    assert c.put("/api/rules/x1/enabled", json={"enabled": False}, headers=h).status_code == 404
+    assert c.delete("/api/rules/x1", headers=h).status_code == 404
+    assert "x1" in env.ha.automation_configs
+
+
+def test_draft_503_without_llm(env, monkeypatch):
+    c, h = rules_client(env, monkeypatch, llm=False)
+    r = draft(c, h)
+    assert r.status_code == 503 and r.json()["detail"] == "rules_llm_unavailable"
+
+
+def test_draft_422_message(env, monkeypatch):
+    bad = {**RULE_DRAFT, "triggers": [{"trigger": "state", "entity_id": "binary_sensor.cancello", "to": "on"}]}
+    c, h = rules_client(env, monkeypatch, bad, bad)
+    r = draft(c, h)
+    assert r.status_code == 422 and "binary_sensor.cancello" in r.json()["detail"]
+    assert env.ha.automation_configs == {}
+
+
+def test_rules_require_device_auth(env, monkeypatch):
+    c, h = rules_client(env, monkeypatch)
+    assert c.get("/api/rules").status_code == 401
+    assert c.post("/api/rules/draft", json={"text": "x"}).status_code == 401
+
+
+def test_toggle_and_delete_rule(env, monkeypatch):
+    c, h = rules_client(env, monkeypatch, RULE_DRAFT)
+    did = draft(c, h).json()["draft_id"]
+    rid = c.post("/api/rules", json={"draft_id": did}, headers=h).json()["id"]
+    assert c.put(f"/api/rules/{rid}/enabled", json={"enabled": False}, headers=h).status_code == 204
+    assert env.ha.service_calls[-1]["service"] == "turn_off"  # fake HA does not flip the state
+    assert c.delete(f"/api/rules/{rid}", headers=h).status_code == 204
+    assert c.get("/api/rules", headers=h).json() == []

@@ -11,11 +11,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from hacall import auth
+import yaml
+
+from hacall import auth, automations
 from hacall.bot import Deps
 from hacall.calls import NO_ANSWER_TIMEOUT, CallService
 from hacall.escalation import Escalation, Timings
-from hacall.ha import HAAuthError
+from hacall.ha import HAAuthError, HAError
+from hacall.rulegen import DraftStore, RuleError, build_text_llm, generate_draft
 from hacall.settings import profile_problems
 from hacall.store import CallRecord, Device, Persona
 
@@ -57,6 +60,19 @@ class PersonaBody(BaseModel):
     tone: Literal["informale", "formale"]
     voice_profile: str | None = Field(default=None, max_length=64)
     is_default: bool
+
+
+class DraftBody(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    previous_draft_id: str | None = Field(default=None, max_length=64)
+
+
+class CreateRuleBody(BaseModel):
+    draft_id: str = Field(max_length=64)
+
+
+class EnabledBody(BaseModel):
+    enabled: bool
 
 
 class _BodyLimit:
@@ -105,6 +121,7 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
                 log.error("push unavailable: calls cannot ring the app")
             await escalation.start()
             app.state.deps, app.state.calls, app.state.escalation = deps, service, escalation
+            app.state.drafts, app.state.text_llm = DraftStore(), build_text_llm(deps.settings)
             yield
         finally:
             escalation.close()
@@ -212,6 +229,61 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         rs = await request.app.state.deps.store.list_requests(min(max(limit, 0), 200), max(offset, 0))
         keys = ("id", "title", "context", "level", "status", "outcome", "created_at", "call_id")
         return [{k: getattr(r, k) for k in keys} for r in rs]
+
+    async def _ha(coro):
+        try:
+            return await coro
+        except HAError:
+            raise HTTPException(502, "ha_unavailable")
+        except KeyError:  # not a ha_voice_call-labeled automation
+            raise HTTPException(404, "not_found")
+
+    @app.post("/api/rules/draft")
+    async def rule_draft(body: DraftBody, dev: Dev, request: Request):
+        st = request.app.state
+        if st.text_llm is None:
+            raise HTTPException(503, "rules_llm_unavailable")
+        prev = None
+        if body.previous_draft_id and not (prev := st.drafts.get(body.previous_draft_id)):
+            raise HTTPException(404, "not_found")
+        ha = st.deps.ha
+        try:
+            d = await generate_draft(ha, st.text_llm, body.text, prev, await ha.exposed_entities())
+        except RuleError as e:
+            raise HTTPException(422, e.message_it)
+        except HAError:
+            raise HTTPException(502, "ha_unavailable")
+        st.drafts.put(d)
+        level = d.automation["actions"][0]["event_data"].get("level", "normale")
+        return {"draft_id": d.id, "summary": d.summary, "alias": d.alias, "level": level, "yaml": d.yaml}
+
+    @app.post("/api/rules", status_code=201)
+    async def create_rule(body: CreateRuleBody, dev: Dev, request: Request):
+        st = request.app.state
+        if not (d := st.drafts.pop(body.draft_id)):
+            raise HTTPException(404, "not_found")
+        return asdict(await _ha(automations.create_automation(st.deps.ha, d.automation)))
+
+    @app.get("/api/rules")
+    async def list_rules(dev: Dev, request: Request):
+        return [asdict(r) for r in await _ha(automations.list_rules(request.app.state.deps.ha))]
+
+    @app.get("/api/rules/{rule_id}")
+    async def get_rule(rule_id: str, dev: Dev, request: Request):
+        ha = request.app.state.deps.ha
+        config = await _ha(automations.get_rule_config(ha, rule_id))
+        rule = next((r for r in await _ha(automations.list_rules(ha)) if r.id == rule_id), None)
+        if rule is None:
+            raise HTTPException(404, "not_found")
+        return {**asdict(rule), "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False)}
+
+    @app.put("/api/rules/{rule_id}/enabled", status_code=204)
+    async def rule_enabled(rule_id: str, body: EnabledBody, dev: Dev, request: Request):
+        await _ha(automations.set_enabled(request.app.state.deps.ha, rule_id, body.enabled))
+
+    @app.delete("/api/rules/{rule_id}", status_code=204)
+    async def delete_rule(rule_id: str, dev: Dev, request: Request):
+        await _ha(automations.delete_rule(request.app.state.deps.ha, rule_id))
 
     @app.websocket("/ws/call/{call_id}")
     async def call_ws(websocket: WebSocket, call_id: str, token: str = ""):
