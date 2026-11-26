@@ -18,6 +18,9 @@ from hacall.bot import Deps
 from hacall.calls import NO_ANSWER_TIMEOUT, CallService
 from hacall.escalation import Escalation, Timings
 from hacall.ha import HAAuthError, HAError
+from hacall.sentinel.detectors import SentinelConfig
+from hacall.sentinel.engine import Sentinel
+from hacall.sentinel.triage import Triage
 from hacall.rulegen import DraftStore, RuleError, build_text_llm, generate_draft
 from hacall.settings import profile_problems
 from hacall.store import CallRecord, Device, Persona
@@ -111,6 +114,7 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         deps = await deps_factory()
         service = CallService(deps, no_answer_timeout)
         escalation = Escalation(deps, service, Timings.from_settings(deps.settings))
+        sentinel = None
         try:
             try:
                 await deps.ha.start()
@@ -122,8 +126,22 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
             await escalation.start()
             app.state.deps, app.state.calls, app.state.escalation = deps, service, escalation
             app.state.drafts, app.state.text_llm = DraftStore(), build_text_llm(deps.settings)
+            app.state.sentinel = None
+            if deps.settings.sentinel_enabled:
+                s = None
+                try:
+                    triage = Triage(app.state.text_llm, deps.settings.sentinel_llm_per_hour)
+                    s = Sentinel(deps, escalation, triage, SentinelConfig.from_settings(deps.settings))
+                    await s.start()
+                    sentinel = app.state.sentinel = s
+                except Exception:
+                    log.exception("sentinel failed to start")
+                    if s:
+                        s.close()
             yield
         finally:
+            if sentinel:
+                sentinel.close()
             escalation.close()
             service.close()
             try:

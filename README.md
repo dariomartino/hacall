@@ -27,6 +27,7 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 | `readable_domains` | Domini aggiuntivi leggibili dall'AI |
 | `allowed_services` | Servizi HA che l'AI può chiamare, formato `dominio.servizio` |
 | `pairing_code` | Codice di associazione app; se vuoto ne viene generato uno di 8 cifre e salvato |
+| `sentinel_*` | Opzioni del Sentinel, vedi "Sentinel: quando la casa ti chiama da sola" |
 | `firebase_credentials_path` | Default `/config/firebase.json`, di norma non va toccato |
 
 Esempio:
@@ -337,6 +338,37 @@ Nell'elenco **Regole**: l'interruttore attiva o disattiva la regola, il cestino 
 - Trigger ammessi: `state`, `numeric_state`, `time`, `time_pattern`, `sun`, `zone`, `template`, `event`. Un trigger `event` non può usare `ha_voice_call_request` o `ha_voice_call_ended` (la regola chiamerebbe sé stessa).
 - Le regole create hanno l'etichetta `ha_voice_call`. L'elenco dell'app mostra le automazioni con quell'etichetta, comprese quelle scritte a mano.
 - Puoi modificarle o eliminarle anche in Home Assistant: Impostazioni → Automazioni, filtro etichetta `ha_voice_call`.
+
+## Sentinel: quando la casa ti chiama da sola
+
+Il Sentinel guarda gli stati di Home Assistant e, quando trova un problema, invia da solo una richiesta di chiamata. Passa dallo stesso meccanismo delle regole (livelli, ore di silenzio, anti-spam, chiusura automatica quando il problema rientra). Non propone azioni: ne parli nella chiamata. Nella cronologia il contesto inizia con `[Sentinel · <rilevatore>]`, così sai perché ha chiamato.
+
+| Rilevatore (`id`) | Quando scatta | Livello |
+|---|---|---|
+| Finestra aperta con clima acceso (`window_open_climate`) | Finestra o porta aperta da più di `sentinel_window_open_min` minuti con un `climate` nella stessa area non spento | normale |
+| Casa vuota con cose accese (`away_left_on`) | Tutte le `person` sono fuori da più di 10 minuti e restano accesi clima, luci, garage/cancello aperti o prese con consumo oltre `sentinel_high_power_w` | normale |
+| Allarme sicurezza (`safety_alarm`) | Sensore di acqua, fumo, gas, monossido o sicurezza attivo, sirena accesa, allarme scattato. Subito, senza attesa e senza filtro AI | urgente |
+| Porta aperta di notte (`door_open_night`) | Porta, garage o cancello aperti da più di `sentinel_door_night_min` minuti nelle ore di silenzio | normale |
+| Dispositivo critico non disponibile (`critical_unavailable`) | Allarme, serratura, valvola o sensore acqua/fumo/gas non disponibile da più di `sentinel_unavailable_min` minuti | normale |
+| Batteria scarica (`low_battery`) | Batteria sotto `sentinel_battery_pct`% su un dispositivo critico (come sopra) | info |
+
+Senza nessuna `person` i rilevatori "casa vuota" restano spenti; un rilevatore senza entità corrispondenti non fa nulla.
+
+| Opzione | Default | Significato |
+|---|---|---|
+| `sentinel_enabled` | `true` | `false` spegne tutto il Sentinel |
+| `sentinel_disabled_detectors` | `[]` | Lista di `id` da spegnere, ad esempio `[low_battery]` |
+| `sentinel_window_open_min` | `15` | Minuti di finestra aperta |
+| `sentinel_door_night_min` | `10` | Minuti di porta aperta di notte |
+| `sentinel_unavailable_min` | `30` | Minuti di dispositivo non disponibile |
+| `sentinel_battery_pct` | `10` | Soglia batteria (%) |
+| `sentinel_high_power_w` | `200` | Consumo (W) oltre cui una presa conta come "accesa" |
+| `sentinel_llm_per_hour` | `20` | Valutazioni AI all'ora |
+| `sentinel_max_calls_per_week` | `2` | Tetto settimanale di chiamate |
+
+- **Tetto settimanale**: oltre `sentinel_max_calls_per_week` richieste di livello normale in 7 giorni, le successive arrivano come sola notifica (livello info), senza chiamata. Le urgenti non sono mai limitate.
+- **Non segnalare più**: nella notifica silenzia quello specifico caso (la sua `dedupe_key`, ad esempio quella finestra), non l'intero rilevatore. Per spegnere un rilevatore usa `sentinel_disabled_detectors`.
+- **Filtro AI**: prima di chiamare, un LLM di testo (Gemini gratuito con `google_api_key`, altrimenti OpenAI) conferma o scarta il caso, può abbassarne il livello e scrive il contesto, tenendo conto dei casi che hai già ignorato. Se manca l'LLM, la quota oraria è finita o la chiamata fallisce (20 s), il caso passa comunque col livello del rilevatore: meglio una notifica in più che un problema perso.
 
 ## Sviluppo
 

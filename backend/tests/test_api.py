@@ -48,7 +48,7 @@ def _reset_pair_limiter():
 @pytest.fixture
 def env(tmp_path, ha_server):
     env = SimpleNamespace(script=None, pusher=FakePusher(), ha=ha_server, deps=None, ha_token=TOKEN,
-                          fallback=None, llm_factory=None)
+                          fallback=None, llm_factory=None, sentinel=True)
 
     async def factory():
         settings = Settings(public_url="https://x", pairing_code=CODE, openai_api_key="sk-test",
@@ -58,7 +58,8 @@ def env(tmp_path, ha_server):
                                                          llm_api_key="SECRET-LLM", tts="piper", tts_base_url="http://p"),
                                             VoiceProfile(name="alt", type="openai_realtime", voice="cedar")],
                             default_voice_profile="std", fallback_voice_profile=env.fallback,
-                            ha_url=ha_server.url, ha_token=TOKEN, data_dir=tmp_path)
+                            ha_url=ha_server.url, ha_token=TOKEN, data_dir=tmp_path,
+                            sentinel_enabled=env.sentinel)
         store = await Store.open(tmp_path / "hacall.db")
         env.deps = Deps(settings=settings, store=store, ha=HAClient(ha_server.url, env.ha_token),
                         pusher=env.pusher,
@@ -367,6 +368,14 @@ def test_startup_fails_stale_calls(env):
         call = get_call(c, h, call_id)
         assert (call["status"], call["end_reason"]) == ("failed", "restart")
         start(c, h, env)
+
+
+def test_lifespan_starts_sentinel_when_enabled(env):
+    with client(env) as c:
+        assert c.app.state.sentinel is not None
+    env.sentinel = False
+    with client(env) as c:
+        assert c.app.state.sentinel is None
 
 
 PERSONA = {"id": "p1", "name": "U", "ai_name": "Jarvis", "tone": "formale",
