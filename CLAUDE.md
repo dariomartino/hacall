@@ -41,7 +41,7 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
 ## Status (2026-11-26)
 - Phases 1–5 are done, released and live (add-on 0.6.0, `main` = `master`). Phase 5 Sentinel passed the live safety-alarm test, including re-alerting after off→on.
 - Still to test live: rule creation from the app (Phase 4), Sentinel "Non segnalare più", window-open-with-climate, away and door-at-night detectors.
-- Next phase: 6, the WebRTC/UDP latency test through the cloudflared tunnel (Dario must be on 4G). Write its plan in `docs/superpowers/plans/` first.
+- Phase 6 (optional, last in the spec §9): WebRTC/UDP vs WebSocket latency test on 4G. ON HOLD since 2026-11-26; Dario may restart it the week of 2026-11-30. Don't start it unasked; when asked, write its plan in `docs/superpowers/plans/` first.
 - Open follow-ups and accepted rulings: `docs/superpowers/plans/followups.md`.
 - Dropped on 2026-11-26: publishing an English, de-personalized fork (too much effort; Firebase setup per user is the hard part).
 - Production steps (push to `main`, add-on update) need Dario's explicit OK.
