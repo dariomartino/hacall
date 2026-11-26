@@ -14,6 +14,8 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
     - `automations.py`: HA automation config and labels;
     - `ha.py`: the HA WS/REST client;
     - `api.py`: routes and lifespan;
+    - `rulegen.py`: turns the app's free-text request into an HA automation (LLM);
+    - `sentinel/`: autonomous detection (`registry.py` entity map, `detectors.py`, `engine.py` durations/dedupe/re-arm, `triage.py` LLM filter with hourly budget and weekly cap); it submits requests through `escalation.py`;
     - `store.py`: SQLite.
   - `config.yaml`: add-on options and the version. Bump the version on every release, because HA updates only on a version change.
 - `android/`: Kotlin/Compose app.
@@ -28,11 +30,21 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
 - Android: `cd android && ./gradlew.bat testDebugUnitTest assembleDebug`.
 - Install on the phone: `"$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" install -r android/app/build/outputs/apk/debug/app-debug.apk`.
   - HyperOS blocks `input` and `settings put` over adb.
+  - After a PC reboot the phone may show as `unauthorized` or not at all: ask Dario to set USB mode to "Trasferimento file" and accept "Consentire il debug USB?".
+  - Launcher icon: adaptive icon in `res/mipmap-*` generated from `icona.jpg` (art in the 72dp safe area, background `#000525`).
 - Release:
   1. merge into `master`;
   2. `git push origin master:main`;
   3. in HA, update the add-on (slug `2db85c17_ha_voice_call`). The Hass MCP `ha_manage_app` can run `check_updates` and `update`.
 - Add-on logs: Hass MCP `ha_get_logs` with `source=supervisor` and `slug=2db85c17_ha_voice_call`. The `debug: true` option turns on Pipecat DEBUG logs; turn it off afterwards.
+
+## Status (2026-11-26)
+- Phases 1–5 are done, released and live (add-on 0.6.0, `main` = `master`). Phase 5 Sentinel passed the live safety-alarm test, including re-alerting after off→on.
+- Still to test live: rule creation from the app (Phase 4), Sentinel "Non segnalare più", window-open-with-climate, away and door-at-night detectors.
+- Next phase: 6, the WebRTC/UDP latency test through the cloudflared tunnel (Dario must be on 4G). Write its plan in `docs/superpowers/plans/` first.
+- Open follow-ups and accepted rulings: `docs/superpowers/plans/followups.md`.
+- Dropped on 2026-11-26: publishing an English, de-personalized fork (too much effort; Firebase setup per user is the hard part).
+- Production steps (push to `main`, add-on update) need Dario's explicit OK.
 
 ## Rules
 - Never commit `google-services.json`, the Firebase service account, or API keys.
