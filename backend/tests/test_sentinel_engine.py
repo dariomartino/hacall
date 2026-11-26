@@ -95,6 +95,7 @@ async def env(fake_ha, tmp_path):
         e.s = Sentinel(deps, e.esc, e.triage, cfg or SentinelConfig(), now=e.clock, local_now=local_now,
                        interval=interval)
         await e.s.start()
+        await booted(e)
         made.append(e)
         return e
 
@@ -104,6 +105,11 @@ async def env(fake_ha, tmp_path):
         getattr(e.esc, "close", lambda: None)()
     await ha.stop()
     await store.close()
+
+
+async def booted(e, loops=2):
+    """start() loads the registry and runs the first evaluation in background; only the loops stay."""
+    await wait_for(lambda: len(e.s._bg) <= loops)
 
 
 async def set_state(e, eid, state, attrs=None):
@@ -202,8 +208,7 @@ async def test_registry_refresh_on_reconnect(fake_ha, env):
     assert e.esc.subs == []  # no area known: the window detector is silent
     kitchen(fake_ha)
     await fake_ha.drop_connections()
-    await wait_for(lambda: e.s._registry.get(WIN) and e.s._registry[WIN].area == "Cucina")
-    await e.s.evaluate()
+    await wait_for(lambda: e.esc.subs)  # the reconnect evaluates at once, with the refreshed registry
     assert [d["dedupe_key"] for d in e.esc.subs] == [KEY]
 
 
@@ -457,7 +462,6 @@ async def test_info_skips_triage(fake_ha, env):
 @pytest.mark.parametrize("status,age_h,resent", [("info_sent", 1, False), ("ignored", 23, False),
                                                  ("resolved", 1, True), ("info_sent", 25, True)])
 async def test_recent_keys_seeded_from_store_on_start(fake_ha, env, tmp_path, status, age_h, resent):
-    battery_lock(fake_ha)
     from hacall.requests import CallRequest, Condition
     store = await Store.open(tmp_path / "seed.sqlite")
     await store.add_request(CallRequest(id="r1", title="t", context="c", level="info",
@@ -465,9 +469,13 @@ async def test_recent_keys_seeded_from_store_on_start(fake_ha, env, tmp_path, st
                                         created_at=time.time() - age_h * 3600, entities=["sensor.b"],
                                         resolved_when=[Condition("lock.l", "locked")], status=status))
     await store.close()
-    e = await env()
+    e = await env()  # nothing to report yet: the start-up evaluation submits nothing
+    battery_lock(fake_ha)
+    await set_state(e, "lock.l", "locked")
+    await set_state(e, "sensor.b", "9", {"device_class": "battery"})
     e.s.deps.store = await Store.open(tmp_path / "seed.sqlite")
     await e.s.start()  # restart against the seeded store
+    await booted(e, loops=4)
     await e.s.evaluate()
     assert bool(e.esc.subs) is resent
     if not resent:
@@ -497,3 +505,24 @@ async def test_away_left_on_once_per_away_period(fake_ha, env):
     e.clock.advance(11)
     await e.s.evaluate()
     assert len(e.esc.subs) == 2  # a new away period
+
+
+async def test_safety_alarm_refiring_before_engine_close_is_realerted(fake_ha, env):
+    fumo = "binary_sensor.fumo"
+    fake_ha.add_state(fumo, "on", {"device_class": "smoke"})
+    e = await env()
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 1
+    await set_state(e, fumo, "off", {"device_class": "smoke"})
+    e.esc.open.clear()  # Escalation closed it via resolved_when
+    await e.s.evaluate()  # one miss only: the engine has not closed the key yet
+    await set_state(e, fumo, "on", {"device_class": "smoke"})
+    for _ in range(3):
+        await e.s.evaluate()
+    assert len(e.esc.subs) == 2
+
+
+async def test_first_evaluation_runs_at_start(fake_ha, env):
+    fake_ha.add_state("binary_sensor.fumo", "on", {"device_class": "smoke"})
+    e = await env()
+    await wait_for(lambda: e.esc.subs)

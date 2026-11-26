@@ -53,6 +53,9 @@ class Sentinel:
         # a key fires once per occurrence and is re-armed only when its condition goes away
         self._active: dict[str, int] = {}
         self._ents: dict[str, set[str]] = {}  # entities of each active key, to tell "gone" from "HA not ready"
+        self._rw: dict[str, list[tuple[str, str]]] = {}  # resolved_when of each active key
+        # active keys whose resolved_when held since they fired: the occurrence is over, the next candidate is new
+        self._rearm: set[str] = set()
         self._lock = asyncio.Lock()
         self._triage_lock = asyncio.Lock()  # one triage at a time: the weekly cap must see earlier submits
         self._kicked = False
@@ -61,17 +64,18 @@ class Sentinel:
     async def start(self) -> None:
         if not self.cfg.enabled:
             return
-        await self._refresh()
         self._sync()
         self._active = {k: 0 for k in self.esc.open_keys() if k.startswith(PREFIX)}  # adopt after a restart
         # also recent ignored/handled/info_sent ones: persistent conditions must not re-alert on every restart
         for r in await self.deps.store.unresolved_requests(PREFIX, self._now() - SEED_WINDOW):
             self._active[r.dedupe_key] = 0
             self._ents[r.dedupe_key] = {*r.entities, *(c.entity_id for c in r.resolved_when)}
+            self._rw[r.dedupe_key] = [(c.entity_id, c.state) for c in r.resolved_when]
         self.deps.ha.add_state_listener(self._on_state)
         self.deps.ha.add_connect_listener(self._on_connect)
         self._spawn(self._every(self._interval, self.evaluate))
         self._spawn(self._every(REGISTRY_REFRESH, self._refresh))
+        self._spawn(self._reload())  # in background: registry commands must not block the add-on startup
 
     def close(self) -> None:
         for t in self._bg:
@@ -92,13 +96,17 @@ class Sentinel:
             self._state[entity_id], self._since[entity_id] = st.get("state"), self._now()
         else:
             return  # attribute-only change: duration and detectors unaffected
+        get = self.deps.ha.get_state
+        for key, conds in self._rw.items():  # exact states only: unavailable/missing never re-arms
+            if any(e == entity_id for e, _ in conds) and all((get(e) or {}).get("state") == v for e, v in conds):
+                self._rearm.add(key)
         if entity_id.split(".", 1)[0] in KICK_DOMAINS and not self._kicked:
             self._kicked = True
             self._spawn(self._kick())
 
     def _on_connect(self) -> None:
         self._sync()  # changes missed while disconnected carry HA's last_changed
-        self._spawn(self._refresh())
+        self._spawn(self._reload())
 
     # internals
     async def _kick(self) -> None:
@@ -106,6 +114,11 @@ class Sentinel:
         self._kicked = False
         # misses count on periodic runs only: a burst of events (e.g. during a reconnect, while the
         # state cache refills) must not close requests
+        await self._run(count_misses=False)
+
+    async def _reload(self) -> None:
+        """Registry refresh, then an evaluation: don't wait a whole tick after start or a reconnect."""
+        await self._refresh()
         await self._run(count_misses=False)
 
     async def _run(self, count_misses: bool) -> None:
@@ -128,6 +141,8 @@ class Sentinel:
     def _forget(self, key: str) -> None:
         self._active.pop(key, None)
         self._ents.pop(key, None)
+        self._rw.pop(key, None)
+        self._rearm.discard(key)
 
     def _sync(self) -> None:
         now = self._now()
@@ -164,11 +179,13 @@ class Sentinel:
         for c in cands:
             key = f"{PREFIX}{c.detector}:{c.subject}"
             seen.add(key)
-            if key in self._active:
+            if key in self._active and key not in self._rearm:
                 self._active[key] = 0
                 continue
+            self._rearm.discard(key)
             self._active[key] = 0
             self._ents[key] = {*c.entities, *(r["entity_id"] for r in c.resolved_when)}
+            self._rw[key] = [(r["entity_id"], r["state"]) for r in c.resolved_when]
             try:
                 if await self.deps.store.is_suppressed(key) or key in self.esc.open_keys():
                     continue
