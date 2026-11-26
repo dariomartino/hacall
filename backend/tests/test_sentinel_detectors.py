@@ -63,6 +63,15 @@ def test_away_left_on_lists_items():
     s.since["person.dario"] = NOW - 30 * 60
     s.states["person.dario"]["state"] = "home"
     assert d.away_left_on(s, CFG) == []
+    s.states["person.dario"]["state"] = "unavailable"  # HA restarting: not known to be away
+    assert d.away_left_on(s, CFG) == []
+
+
+def test_away_named_zone_counts_as_away():
+    s = snap({"person.dario": ("Lavoro", 30, None, None, None), "person.anna": ("not_home", 30, None, None, None),
+              "light.salotto": ("on", 30, "Salotto", None, None)})
+    [c] = d.away_left_on(s, CFG)
+    assert c.entities == ["light.salotto"]
 
 
 def test_away_detector_needs_person_entities():

@@ -10,6 +10,8 @@ SAFETY_CLASSES = {"moisture", "smoke", "gas", "carbon_monoxide", "safety"}
 CRITICAL_CLASSES = {"moisture", "smoke", "gas", "carbon_monoxide"}
 CRITICAL_DOMAINS = {"alarm_control_panel", "lock", "valve"}
 INACTIVE = {"off", "unavailable", "unknown"}
+# away = any state but home, named zones ("Lavoro") included; unknown/unavailable is not evidence of away
+NOT_AWAY = {"home", "unavailable", "unknown"}
 
 
 @dataclass
@@ -120,7 +122,7 @@ def window_open_climate(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
 
 def away_left_on(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
     persons = _entities(s, "person")
-    if not persons or any(_state(s, p) != "not_home" for p in persons):
+    if not persons or any(_state(s, p) in NOT_AWAY for p in persons):
         return []
     if not all(_lasted(s, p, AWAY_MIN) for p in persons):
         return []
