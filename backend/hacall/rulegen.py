@@ -211,7 +211,8 @@ async def generate_draft(ha: HAClient, llm: TextLLM, text: str, previous: Draft 
             err = f"JSON non valido ({e})"
             continue
         except Exception as e:  # network, quota, timeout: no point retrying with feedback
-            log.warning("rules LLM failed: %s", type(e).__name__)
+            # provider errors carry status and reason, never the key (it travels in a header)
+            log.warning("rules LLM failed: %s %s: %.300s", type(e).__name__, getattr(e, "code", ""), e)
             raise RuleError("il servizio che scrive le regole non risponde, riprova più tardi") from None
         if isinstance(d.get("request"), dict):  # unknown request keys never reach event_data
             d["request"] = {k: d["request"][k] for k in REQUEST_KEYS if k in d["request"]}
