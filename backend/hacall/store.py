@@ -269,3 +269,14 @@ class Store:
 
     async def is_suppressed(self, key: str) -> bool:
         return await self._one("SELECT 1 FROM suppressions WHERE dedupe_key = ?", key) is not None
+
+    async def count_requests(self, dedupe_prefix: str, level: str, since: float) -> int:
+        r = await self._one("SELECT COUNT(*) FROM requests WHERE substr(dedupe_key, 1, ?) = ? AND level = ? "
+                            "AND created_at >= ? AND status != 'suppressed'",
+                            len(dedupe_prefix), dedupe_prefix, level, since)
+        return r[0]
+
+    async def recent_requests(self, dedupe_prefix: str, status: str, limit: int) -> list[CallRequest]:
+        rows = await self._all("SELECT * FROM requests WHERE substr(dedupe_key, 1, ?) = ? AND status = ? "
+                               "ORDER BY created_at DESC LIMIT ?", len(dedupe_prefix), dedupe_prefix, status, limit)
+        return [_request(r) for r in rows]

@@ -3,6 +3,7 @@ dedupes, triages and submits candidates through Escalation."""
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Protocol
 
@@ -18,6 +19,8 @@ PREFIX = "sentinel:"
 MISSES_TO_CLOSE = 2
 # quiet because the time window ended, not because the problem went away: only resolved_when closes them
 NO_ENGINE_CLOSE = {"door_open_night"}
+NEGATIVES = 10  # past ignored requests of the same detector shown to the triage
+WEEK = 7 * 86400
 BATTERY_REARM_MARGIN = 5  # percentage points above the threshold before low_battery can fire again
 
 
@@ -134,8 +137,8 @@ class Sentinel:
                 try:
                     if await self.deps.store.is_suppressed(key) or key in self.esc.open_keys():
                         continue
-                    # shortcut: negative examples arrive with the S3 store query
-                    c = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, [])
+                    if c.detector != "safety_alarm":  # always urgente: never triaged nor capped
+                        c = await self._triage(c, states)
                     if c is not None:
                         await self.esc.submit(self._data(c, key), None)
                 except Exception:
@@ -158,6 +161,16 @@ class Sentinel:
                     await self.esc.resolve_key(key)
                 except Exception:
                     log.exception("sentinel resolve %s failed", key)
+
+    async def _triage(self, c: Candidate, states: dict) -> Candidate | None:
+        store = self.deps.store
+        negatives = [f"{r.title}: {r.context}" for r in
+                     await store.recent_requests(f"{PREFIX}{c.detector}:", "ignored", NEGATIVES)]
+        c = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, negatives)
+        if c is not None and c.level == "normale" and                 await store.count_requests(PREFIX, "normale", self._now() - WEEK) >= self.cfg.max_calls_per_week:
+            log.info("sentinel weekly cap reached, %s:%s sent as info", c.detector, c.subject)
+            c = replace(c, level="info")  # notify only, never a call
+        return c
 
     def _battery_recovered(self, st: dict | None) -> bool:
         try:
