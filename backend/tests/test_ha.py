@@ -156,3 +156,10 @@ async def test_ha_event_listener_registered_while_connected(client, fake_ha):
     await wait_for(lambda: got)
     assert got == [({"title": "x"}, "c1")]
     assert [t for _, _, t in fake_ha._subs].count("ha_voice_call_request") == 1
+
+
+async def test_large_reply_does_not_drop_connection(client, fake_ha):
+    # > aiohttp's 4 MB default max_msg_size, as an entity registry on a big install
+    fake_ha.entity_registry = [{"entity_id": f"sensor.s{i}", "name": "x" * 500} for i in range(10_000)]
+    reply = await client.command({"type": "config/entity_registry/list"})
+    assert len(reply) == 10_000 and client.connected

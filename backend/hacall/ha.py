@@ -10,6 +10,7 @@ log = logging.getLogger(__name__)
 MAX_BACKOFF = 30.0
 COMMAND_TIMEOUT = 15.0
 CONNECT_TIMEOUT = 15.0
+MAX_MSG = 64 * 1024 * 1024  # registry list replies on big installs exceed aiohttp's 4 MB default
 
 
 class HAError(Exception):
@@ -174,7 +175,7 @@ class HAClient:
             self._ws = None
         try:
             async with asyncio.timeout(self._conn_timeout):
-                self._ws = await self._session.ws_connect(self._url, heartbeat=30)
+                self._ws = await self._session.ws_connect(self._url, heartbeat=30, max_msg_size=MAX_MSG)
                 await self._ws.receive_json()  # auth_required
                 await self._ws.send_json({"type": "auth", "access_token": self._token})
                 reply = await self._ws.receive_json()
