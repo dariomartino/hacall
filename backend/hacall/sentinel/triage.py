@@ -50,7 +50,7 @@ class Triage:
         if d.get("confirm") is False:
             return None
         level = d.get("level")
-        if level not in LEVEL_RANK or LEVEL_RANK[level] > LEVEL_RANK[c.level]:
+        if not isinstance(level, str) or level not in LEVEL_RANK or LEVEL_RANK[level] > LEVEL_RANK[c.level]:
             level = c.level  # never above the detector level
         ctx = d.get("context")
         ctx = ctx.strip()[:MAX_CONTEXT] if isinstance(ctx, str) and ctx.strip() else c.context

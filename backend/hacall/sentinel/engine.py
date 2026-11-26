@@ -20,6 +20,7 @@ MISSES_TO_CLOSE = 2
 # quiet because the time window ended, not because the problem went away: only resolved_when closes them
 NO_ENGINE_CLOSE = {"door_open_night"}
 NEGATIVES = 10  # past ignored requests of the same detector shown to the triage
+NEGATIVE_CHARS = 200  # keeps the triage prompt small
 WEEK = 7 * 86400
 BATTERY_REARM_MARGIN = 5  # percentage points above the threshold before low_battery can fire again
 
@@ -164,10 +165,12 @@ class Sentinel:
 
     async def _triage(self, c: Candidate, states: dict) -> Candidate | None:
         store = self.deps.store
-        negatives = [f"{r.title}: {r.context}" for r in
-                     await store.recent_requests(f"{PREFIX}{c.detector}:", "ignored", NEGATIVES)]
+        ignored = await store.recent_requests(f"{PREFIX}{c.detector}:", "ignored", NEGATIVES)
+        negatives = [f"{r.title}: {r.context}"[:NEGATIVE_CHARS] for r in ignored]
         c = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, negatives)
-        if c is not None and c.level == "normale" and                 await store.count_requests(PREFIX, "normale", self._now() - WEEK) >= self.cfg.max_calls_per_week:
+        if c is None or c.level != "normale":
+            return c
+        if await store.count_requests(PREFIX, "normale", self._now() - WEEK) >= self.cfg.max_calls_per_week:
             log.info("sentinel weekly cap reached, %s:%s sent as info", c.detector, c.subject)
             c = replace(c, level="info")  # notify only, never a call
         return c

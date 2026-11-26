@@ -41,6 +41,10 @@ async def test_triage_level_clamped_to_detector():
     llm.reply = {"confirm": True, "level": "boh", "context": ""}  # bad fields: detector level and template
     c = await Triage(llm, 20).review(cand(), {}, [])
     assert c.level == "normale" and c.context == "Template"
+    for bad in (["urgente"], {"x": 1}, None, 3):  # unhashable or wrong type: no TypeError, detector level
+        llm.reply = {"confirm": True, "level": bad, "context": "ok"}
+        c = await Triage(llm, 20).review(cand(), {}, [])
+        assert c.level == "normale" and c.context == "ok"
 
 
 async def test_triage_fail_open_and_budget():
@@ -110,7 +114,8 @@ async def test_negative_examples_passed_to_llm(fake_ha, env):
     kitchen(fake_ha)
     e = await env()
     for i in range(12):
-        r = parse_request({"title": f"Falso allarme {i}", "context": f"ctx {i}", "dedupe_key": KEY}, None, 1000.0 + i)
+        r = parse_request({"title": f"Falso allarme {i}", "context": f"ctx {i} " + "z" * 500, "dedupe_key": KEY},
+                          None, 1000.0 + i)
         r.status = "ignored"
         await e.store.add_request(r)
     await _seed(e.store, 1, 2000.0, status="ignored", key="sentinel:door_open_night:cover.g")  # other detector
@@ -122,6 +127,7 @@ async def test_negative_examples_passed_to_llm(fake_ha, env):
     [(system, user)] = llm.calls
     assert "Falso allarme 11" in user and "Falso allarme 2" in user and "Falso allarme 1:" not in user
     assert "Falso allarme 0" not in user and "- t: " not in user  # other detector, other status
+    assert "z" * 200 not in user  # each negative truncated
     assert e.esc.subs[0]["context"].endswith("] ok")
 
 
