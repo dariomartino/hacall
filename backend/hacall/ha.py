@@ -35,6 +35,7 @@ class HAClient:
         self._reader: asyncio.Task | None = None
         self._event_listeners: list[tuple[str, Callable[[dict, str | None], Awaitable[None]]]] = []
         self._state_listeners: list[Callable[[str], None]] = []
+        self._connect_listeners: list[Callable[[], None]] = []
         self._bg: set[asyncio.Task] = set()
         self._subscribed: set[str] = set()  # event types subscribed on the current connection
 
@@ -83,6 +84,10 @@ class HAClient:
 
     def add_state_listener(self, cb: Callable[[str], None]) -> None:
         self._state_listeners.append(cb)
+
+    def add_connect_listener(self, cb: Callable[[], None]) -> None:
+        """cb() after every successful (re)connect, once the states are loaded."""
+        self._connect_listeners.append(cb)
 
     def automation_for_context(self, context_id: str | None) -> str | None:
         """HA stamps an automation entity's state with the run's context when it triggers."""
@@ -185,6 +190,11 @@ class HAClient:
                 states = await self._command({"type": "get_states"})
                 # events that arrived while get_states was in flight are newer than the snapshot
                 self._states = {**{s["entity_id"]: s for s in states}, **self._states}
+            for ccb in self._connect_listeners:
+                try:
+                    ccb()
+                except Exception:
+                    log.exception("connect listener failed")
         except BaseException:
             if self._reader:
                 self._reader.cancel()

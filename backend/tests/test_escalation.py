@@ -543,3 +543,23 @@ async def test_handle_rejects_critical_and_mismatched_domains(env):
     s = e.deps.settings
     s.critical_domains = ["Lock", "cover"]
     assert eligible_actions(r, s) == acts
+
+
+async def test_open_keys_and_resolve_key(env):
+    e = await env(timings=Timings(10, 10, 10))
+    r = await e.esc.submit({"title": "Finestra", "dedupe_key": "sentinel:w:f"}, None)
+    await e.esc.submit({"title": "Info", "level": "info", "dedupe_key": "i"}, None)
+    assert e.esc.open_keys() == {"sentinel:w:f"}  # info is never open
+    assert await e.esc.resolve_key("nope") is False
+    assert await e.esc.resolve_key("sentinel:w:f") is True
+    assert e.esc.open_keys() == set() and await status(e, r) == "resolved"
+    assert types(e) == ["alert", "alert", "alert_cancel"]
+
+
+async def test_resolve_key_never_closes_a_call_in_progress(env):
+    e = await env()
+    r = await e.esc.submit({"title": "Fumo", "level": "urgente", "dedupe_key": "sentinel:s:x"}, None)
+    assert await status(e, r) == "calling"
+    assert await e.esc.resolve_key("sentinel:s:x") is False
+    assert await status(e, r) == "calling"
+    await e.calls.end("completed")

@@ -69,6 +69,15 @@ class Settings(BaseModel):
     normal_call_delay_min: float = 5
     retry_delay_min: float = 2
     min_call_interval_min: float = 30
+    sentinel_enabled: bool = True
+    sentinel_disabled_detectors: list[str] = []  # detector ids
+    sentinel_window_open_min: int = 15
+    sentinel_door_night_min: int = 10
+    sentinel_unavailable_min: int = 30
+    sentinel_battery_pct: int = 10
+    sentinel_high_power_w: int = 200
+    sentinel_llm_per_hour: int = 20
+    sentinel_max_calls_per_week: int = 2
 
     @field_validator("quiet_hours_start", "quiet_hours_end")
     @classmethod

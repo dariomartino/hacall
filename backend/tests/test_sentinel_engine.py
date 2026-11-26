@@ -1,0 +1,274 @@
+import asyncio
+import time
+from datetime import datetime
+
+import pytest
+
+from hacall.bot import Deps
+from hacall.ha import HAClient
+from hacall.requests import parse_request
+from hacall.sentinel.detectors import Candidate, SentinelConfig
+from hacall.sentinel.engine import Sentinel
+from hacall.settings import Settings
+from hacall.store import Store
+from tests.fake_ha import TOKEN
+
+WIN, CLIMA = "binary_sensor.f", "climate.c"
+KEY = f"sentinel:window_open_climate:{WIN}"
+NOON = datetime(2026, 11, 26, 12, 0)
+
+
+async def wait_for(cond, timeout=3):
+    for _ in range(int(timeout / 0.01)):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("timeout")
+
+
+class Clock:
+    def __init__(self):
+        self.t = time.time()
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, minutes):
+        self.t += minutes * 60
+
+
+class FakeEsc:
+    def __init__(self):
+        self.subs, self.open, self.resolved = [], set(), []
+
+    def open_keys(self):
+        return set(self.open)
+
+    async def submit(self, data, context_id):
+        self.subs.append(data)
+        self.open.add(data["dedupe_key"])
+        return data
+
+    async def resolve_key(self, key):
+        self.resolved.append(key)
+        self.open.discard(key)
+        return True
+
+
+class PassTriage:
+    def __init__(self):
+        self.calls = []
+
+    async def review(self, c, states, negatives):
+        self.calls.append(c)
+        return c
+
+
+def kitchen(fake_ha, registry=True):
+    fake_ha.add_state(WIN, "on", {"device_class": "window", "friendly_name": "Finestra"})
+    fake_ha.add_state(CLIMA, "heat")
+    if registry:
+        fake_ha.areas = [{"area_id": "cucina", "name": "Cucina"}]
+        fake_ha.entity_registry = [{"entity_id": WIN, "area_id": "cucina"}, {"entity_id": CLIMA, "area_id": "cucina"}]
+
+
+@pytest.fixture
+async def env(fake_ha, tmp_path):
+    store = await Store.open(tmp_path / "db.sqlite")
+    ha = HAClient(fake_ha.url, TOKEN, backoff_base=0.01)
+    made = []
+
+    async def make(cfg=None, local_now=lambda: NOON, esc=None, interval=3600.0):
+        if not made:  # connect after the test seeded its states
+            await ha.start()
+        e = type("Env", (), {})()
+        e.fake, e.ha, e.store, e.clock = fake_ha, ha, store, Clock()
+        e.esc, e.triage = esc or FakeEsc(), PassTriage()
+        settings = Settings(pairing_code="1", voice_profiles=[{"name": "p", "type": "openai_realtime"}],
+                            default_voice_profile="p", ha_url="", ha_token="")
+        e.s = Sentinel(Deps(settings=settings, store=store, ha=ha, pusher=None), e.esc, e.triage,
+                       cfg or SentinelConfig(), now=e.clock, local_now=local_now, interval=interval)
+        await e.s.start()
+        made.append(e)
+        return e
+
+    yield make
+    for e in made:
+        e.s.close()
+    await ha.stop()
+    await store.close()
+
+
+async def set_state(e, eid, state, attrs=None):
+    await e.fake.set_state(eid, state, attrs)
+    await wait_for(lambda: e.ha.get_state(eid) == e.fake.states[eid])
+
+
+async def test_window_duration_resets_on_close(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+    e.clock.advance(14)
+    await e.s.evaluate()
+    await set_state(e, WIN, "off", {"device_class": "window"})
+    e.clock.advance(1 / 60)
+    await set_state(e, WIN, "on", {"device_class": "window"})
+    e.clock.advance(14)
+    await e.s.evaluate()
+    assert e.esc.subs == []
+    e.clock.advance(1.5)
+    await e.s.evaluate()
+    assert [d["dedupe_key"] for d in e.esc.subs] == [KEY]
+
+
+async def test_candidate_submitted_once_while_open(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+    e.clock.advance(16)
+    await e.s.evaluate()
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 1 and len(e.triage.calls) == 1
+    e.esc.open.clear()  # Dario ignored it: the window still open is not re-notified
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 1
+    await set_state(e, WIN, "off", {"device_class": "window"})
+    await e.s.evaluate()
+    await e.s.evaluate()
+    await set_state(e, WIN, "on", {"device_class": "window"})
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 2  # a new occurrence
+
+
+async def test_suppressed_key_skipped_before_triage(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+    await e.store.add_suppression(KEY)
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert e.triage.calls == [] and e.esc.subs == []
+
+
+async def test_open_key_skipped_before_triage(fake_ha, env):
+    kitchen(fake_ha)
+    esc = FakeEsc()
+    esc.open.add(KEY)
+    e = await env(esc=esc)
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert e.triage.calls == [] and e.esc.subs == []
+
+
+async def test_disabled_detector_not_run(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("binary_sensor.fumo", "on", {"device_class": "smoke"})
+    e = await env(SentinelConfig(disabled_detectors=["window_open_climate"]))
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert [(d["dedupe_key"], d["level"]) for d in e.esc.subs] == [("sentinel:safety_alarm:binary_sensor.fumo",
+                                                                     "urgente")]
+
+
+async def test_sentinel_disabled_does_nothing(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("binary_sensor.fumo", "on", {"device_class": "smoke"})
+    e = await env(SentinelConfig(enabled=False))
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert e.esc.subs == [] and e.ha._state_listeners == [] and e.ha._connect_listeners == []
+
+
+async def test_attribute_change_keeps_since(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+    e.clock.advance(10)
+    await set_state(e, WIN, "on", {"device_class": "window", "battery": 80})
+    e.clock.advance(6)
+    await e.s.evaluate()
+    assert [d["dedupe_key"] for d in e.esc.subs] == [KEY]
+
+
+async def test_registry_refresh_on_reconnect(fake_ha, env):
+    kitchen(fake_ha, registry=False)
+    e = await env()
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert e.esc.subs == []  # no area known: the window detector is silent
+    kitchen(fake_ha)
+    await fake_ha.drop_connections()
+    await wait_for(lambda: e.s._registry.get(WIN) and e.s._registry[WIN].area == "Cucina")
+    await e.s.evaluate()
+    assert [d["dedupe_key"] for d in e.esc.subs] == [KEY]
+
+
+async def test_state_change_triggers_evaluation(fake_ha, env):
+    e = await env()
+    await set_state(e, "binary_sensor.fumo", "on", {"device_class": "smoke"})
+    await wait_for(lambda: e.esc.subs)
+    assert e.esc.subs[0]["dedupe_key"] == "sentinel:safety_alarm:binary_sensor.fumo"
+
+
+async def test_periodic_evaluation(fake_ha, env):
+    fake_ha.add_state("binary_sensor.fumo", "on", {"device_class": "smoke"})
+    e = await env(interval=0.05)
+    await wait_for(lambda: e.esc.subs)
+
+
+async def test_engine_closes_after_two_evaluations_without_candidate(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+    e.clock.advance(16)
+    await e.s.evaluate()
+    # climate off: resolved_when (window off) is not met, the detector no longer fires
+    await set_state(e, CLIMA, "off")
+    await e.s.evaluate()
+    assert e.esc.resolved == []
+    await e.s.evaluate()
+    assert e.esc.resolved == [KEY]
+
+
+async def test_open_sentinel_keys_adopted_on_start(fake_ha, env):
+    fake_ha.add_state("light.x", "off")
+    esc = FakeEsc()
+    esc.open |= {"sentinel:door_open_night:cover.g", "automation.x"}
+    e = await env(esc=esc)
+    await e.s.evaluate()
+    await e.s.evaluate()
+    assert e.esc.resolved == ["sentinel:door_open_night:cover.g"]
+
+
+async def test_submit_data_shape_and_clipping(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+
+    async def long(c, states, negatives):
+        assert set(states) == {WIN, CLIMA} and negatives == []
+        return Candidate(c.detector, "info", c.subject, "T" * 300, "C" * 3000, c.entities, c.resolved_when)
+    e.triage.review = long
+    e.clock.advance(16)
+    await e.s.evaluate()
+    [d] = e.esc.subs
+    assert d["context"].startswith("[Sentinel · Finestra aperta con clima acceso] CCC")
+    assert len(d["title"]) == 120 and len(d["context"]) == 2000
+    assert d["allowed_actions"] == [] and d["level"] == "info" and d["dedupe_key"] == KEY
+    assert set(d["entities"]) == {WIN, CLIMA} and d["resolved_when"] == [{"entity_id": WIN, "state": "off"}]
+    parse_request(d, None, 0.0)  # accepted as is
+
+
+async def test_night_from_quiet_hours(fake_ha, env):
+    fake_ha.add_state("cover.g", "open", {"device_class": "garage"})
+    day = await env()
+    day.clock.advance(11)
+    await day.s.evaluate()
+    assert day.esc.subs == []
+    night = await env(local_now=lambda: datetime(2026, 11, 26, 3, 0))
+    night.clock.advance(11)
+    await night.s.evaluate()
+    assert [d["dedupe_key"] for d in night.esc.subs] == ["sentinel:door_open_night:cover.g"]
+
+
+def test_config_from_settings():
+    s = Settings(pairing_code="1", voice_profiles=[{"name": "p", "type": "openai_realtime"}],
+                 default_voice_profile="p", ha_url="", ha_token="",
+                 sentinel_window_open_min=5, sentinel_disabled_detectors=["low_battery"])
+    cfg = SentinelConfig.from_settings(s)
+    assert cfg == SentinelConfig(window_open_min=5, disabled_detectors=["low_battery"])

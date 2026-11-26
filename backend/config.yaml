@@ -47,6 +47,15 @@ options:
   normal_call_delay_min: 5
   retry_delay_min: 2
   min_call_interval_min: 30
+  sentinel_enabled: true
+  sentinel_disabled_detectors: []
+  sentinel_window_open_min: 15
+  sentinel_door_night_min: 10
+  sentinel_unavailable_min: 30
+  sentinel_battery_pct: 10
+  sentinel_high_power_w: 200
+  sentinel_llm_per_hour: 20
+  sentinel_max_calls_per_week: 2
 schema:
   public_url: str?
   pairing_code: password?
@@ -87,3 +96,13 @@ schema:
   normal_call_delay_min: float(0,)?
   retry_delay_min: float(0,)?
   min_call_interval_min: float(0,)?
+  sentinel_enabled: bool?
+  sentinel_disabled_detectors:
+    - list(window_open_climate|away_left_on|safety_alarm|door_open_night|critical_unavailable|low_battery)
+  sentinel_window_open_min: int(1,)?
+  sentinel_door_night_min: int(1,)?
+  sentinel_unavailable_min: int(1,)?
+  sentinel_battery_pct: int(1,100)?
+  sentinel_high_power_w: int(1,)?
+  sentinel_llm_per_hour: int(0,)?
+  sentinel_max_calls_per_week: int(0,)?

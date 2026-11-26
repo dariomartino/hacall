@@ -1,0 +1,169 @@
+"""Sentinel engine: tracks state durations, runs the detectors periodically and on state changes,
+dedupes, triages and submits candidates through Escalation."""
+import asyncio
+import logging
+import time
+from datetime import datetime
+from typing import Protocol
+
+from hacall.bot import Deps
+from hacall.escalation import quiet_end
+from hacall.requests import MAX_CONTEXT, MAX_TITLE
+from hacall.sentinel.detectors import DETECTORS, LABELS, Candidate, SentinelConfig, Snapshot
+from hacall.sentinel.registry import load_registry
+
+log = logging.getLogger(__name__)
+REGISTRY_REFRESH = 30 * 60
+PREFIX = "sentinel:"
+MISSES_TO_CLOSE = 2
+
+
+class Triage(Protocol):
+    async def review(self, c: Candidate, states: dict, negatives: list[str]) -> Candidate | None: ...
+
+
+def _ts(iso: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat(iso).timestamp() if iso else None
+    except ValueError:
+        return None
+
+
+class Sentinel:
+    def __init__(self, deps: Deps, escalation, triage: Triage, cfg: SentinelConfig,
+                 now=time.time, local_now=datetime.now, interval: float = 60.0):
+        self.deps, self.esc, self.triage, self.cfg = deps, escalation, triage, cfg
+        self._now, self._local_now, self._interval = now, local_now, interval
+        self._registry = {}
+        self._since: dict[str, float] = {}
+        self._state: dict[str, str] = {}  # last seen state, to tell state changes from attribute-only ones
+        # keys fired in the current occurrence -> consecutive periodic evaluations without the candidate;
+        # a key fires once per occurrence and is re-armed only when its condition goes away
+        self._active: dict[str, int] = {}
+        self._lock = asyncio.Lock()
+        self._kicked = False
+        self._bg: set[asyncio.Task] = set()
+
+    async def start(self) -> None:
+        if not self.cfg.enabled:
+            return
+        await self._refresh()
+        self._sync()
+        self._active = {k: 0 for k in self.esc.open_keys() if k.startswith(PREFIX)}  # adopt after a restart
+        self.deps.ha.add_state_listener(self._on_state)
+        self.deps.ha.add_connect_listener(self._on_connect)
+        self._spawn(self._every(self._interval, self.evaluate))
+        self._spawn(self._every(REGISTRY_REFRESH, self._refresh))
+
+    def close(self) -> None:
+        for t in self._bg:
+            t.cancel()
+
+    async def evaluate(self) -> None:
+        if not self.cfg.enabled:
+            return
+        async with self._lock:
+            await self._evaluate(count_misses=True)
+
+    # HA callbacks
+    def _on_state(self, entity_id: str) -> None:
+        st = self.deps.ha.get_state(entity_id)
+        if st is None:
+            self._since.pop(entity_id, None)
+            self._state.pop(entity_id, None)
+        elif st.get("state") != self._state.get(entity_id):
+            self._state[entity_id], self._since[entity_id] = st.get("state"), self._now()
+        else:
+            return  # attribute-only change: duration and detectors unaffected
+        if not self._kicked:  # coalesce bursts into one evaluation
+            self._kicked = True
+            self._spawn(self._kick())
+
+    def _on_connect(self) -> None:
+        self._sync()  # changes missed while disconnected carry HA's last_changed
+        self._spawn(self._refresh())
+
+    # internals
+    async def _kick(self) -> None:
+        async with self._lock:
+            self._kicked = False
+            # misses count on periodic runs only: a burst of events (e.g. during a reconnect, while the
+            # state cache refills) must not close requests
+            await self._evaluate(count_misses=False)
+
+    def _sync(self) -> None:
+        now = self._now()
+        for s in self.deps.ha.all_states():
+            eid = s["entity_id"]
+            if s.get("state") != self._state.get(eid):
+                self._state[eid] = s.get("state")
+                self._since[eid] = min(_ts(s.get("last_changed")) or now, now)
+
+    async def _refresh(self) -> None:
+        try:
+            self._registry = await load_registry(self.deps.ha)
+        except Exception:
+            log.exception("sentinel registry refresh failed, keeping the previous one")
+
+    async def _evaluate(self, count_misses: bool) -> None:
+        states = {s["entity_id"]: s for s in self.deps.ha.all_states()}
+        if not states:  # HA not connected yet / cache refilling
+            return
+        local, st = self._local_now(), self.deps.settings
+        snap = Snapshot(states, dict(self._since), self._now(), local,
+                        quiet_end(local, st.quiet_hours_start, st.quiet_hours_end) is not None, self._registry)
+        seen = set()
+        for det, fn in DETECTORS.items():
+            if det in self.cfg.disabled_detectors:
+                continue
+            try:
+                cands = fn(snap, self.cfg)
+            except Exception:
+                log.exception("sentinel detector %s failed", det)
+                continue
+            for c in cands:
+                key = f"{PREFIX}{c.detector}:{c.subject}"
+                seen.add(key)
+                if key in self._active:
+                    self._active[key] = 0
+                    continue
+                self._active[key] = 0
+                if await self.deps.store.is_suppressed(key) or key in self.esc.open_keys():
+                    continue
+                # shortcut: negative examples arrive with the S3 store query
+                c = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, [])
+                if c is not None:
+                    await self.esc.submit(self._data(c, key), None)
+        if not count_misses:
+            return
+        open_keys = self.esc.open_keys()
+        for key in [k for k in self._active if k not in seen]:
+            self._active[key] += 1
+            if self._active[key] >= MISSES_TO_CLOSE:
+                del self._active[key]
+                if key in open_keys:
+                    await self.esc.resolve_key(key)
+
+    @staticmethod
+    def _data(c: Candidate, key: str) -> dict:
+        return {"title": c.title[:MAX_TITLE], "context": f"[Sentinel · {LABELS[c.detector]}] {c.context}"[:MAX_CONTEXT],
+                "level": c.level, "entities": c.entities, "allowed_actions": [],
+                "resolved_when": c.resolved_when, "dedupe_key": key}
+
+    async def _every(self, seconds: float, fn) -> None:
+        while True:
+            await asyncio.sleep(seconds)
+            try:
+                await fn()
+            except Exception:
+                log.exception("sentinel periodic task failed")
+
+    def _spawn(self, coro) -> None:
+        async def guard():
+            try:
+                await coro
+            except Exception:
+                log.exception("sentinel task failed")
+        t = asyncio.create_task(guard())
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)

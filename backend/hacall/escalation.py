@@ -132,6 +132,18 @@ class Escalation:
         await self._dispatch()
         return self._reqs.get(r.id, r)
 
+    def open_keys(self) -> set[str]:
+        return {r.dedupe_key for r in self._reqs.values()}
+
+    async def resolve_key(self, dedupe_key: str) -> bool:
+        """Close the open request with this key as resolved (alert cancelled); never one mid-call."""
+        async with self._lock:
+            r = next((r for r in self._reqs.values() if r.dedupe_key == dedupe_key), None)
+            if r is None or r.status == "calling":
+                return False
+            await self._close(r, "resolved", "Risolta da sola")
+            return True
+
     async def respond(self, request_id: str, action: Literal["call", "ignore", "handle", "suppress"]) -> CallRequest:
         r = self._reqs.get(request_id) or await self.deps.store.get_request(request_id)
         if r is None:
