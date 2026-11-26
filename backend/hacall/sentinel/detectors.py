@@ -1,0 +1,223 @@
+"""Deterministic Sentinel detectors: pure functions of a Snapshot (no I/O, no clock reads)."""
+from dataclasses import dataclass, field, fields
+from datetime import datetime
+from typing import Callable
+
+from hacall.sentinel.registry import EntityInfo
+
+AWAY_MIN = 10
+SAFETY_CLASSES = {"moisture", "smoke", "gas", "carbon_monoxide", "safety"}
+CRITICAL_CLASSES = {"moisture", "smoke", "gas", "carbon_monoxide"}
+CRITICAL_DOMAINS = {"alarm_control_panel", "lock", "valve"}
+INACTIVE = {"off", "unavailable", "unknown"}
+
+
+@dataclass
+class SentinelConfig:
+    enabled: bool = True
+    disabled_detectors: list[str] = field(default_factory=list)
+    window_open_min: int = 15
+    door_night_min: int = 10
+    unavailable_min: int = 30
+    battery_pct: int = 10
+    high_power_w: int = 200
+    llm_per_hour: int = 20
+    max_calls_per_week: int = 2
+
+    @classmethod
+    def from_settings(cls, s) -> "SentinelConfig":
+        d = cls()
+        return cls(**{f.name: getattr(s, f"sentinel_{f.name}", getattr(d, f.name)) for f in fields(cls)})
+
+
+@dataclass
+class Candidate:
+    detector: str
+    level: str
+    subject: str
+    title: str
+    context: str
+    entities: list[str]
+    resolved_when: list[dict]
+
+
+@dataclass
+class Snapshot:
+    states: dict[str, dict]
+    since: dict[str, float]  # time the entity entered its current state
+    now: float
+    local_now: datetime
+    night: bool
+    registry: dict[str, EntityInfo]
+
+
+# --- shared helpers ---
+
+def _domain(eid: str) -> str:
+    return eid.split(".", 1)[0]
+
+
+def _state(s: Snapshot, eid: str) -> str:
+    return (s.states.get(eid) or {}).get("state", "")
+
+
+def _info(s: Snapshot, eid: str) -> EntityInfo:
+    return s.registry.get(eid) or EntityInfo(eid, eid, None, None, None)
+
+
+def _dc(s: Snapshot, eid: str) -> str | None:
+    attrs = (s.states.get(eid) or {}).get("attributes") or {}
+    return attrs.get("device_class") or _info(s, eid).device_class
+
+
+def _name(s: Snapshot, eid: str) -> str:
+    return _info(s, eid).name
+
+
+def _minutes(s: Snapshot, eid: str) -> int:
+    return int((s.now - s.since.get(eid, s.now)) // 60)
+
+
+def _lasted(s: Snapshot, eid: str, minutes: float) -> bool:
+    return s.now - s.since.get(eid, s.now) > minutes * 60
+
+
+def _entities(s: Snapshot, domain: str, classes: set[str] | None = None) -> list[str]:
+    return [eid for eid in s.states if _domain(eid) == domain and (classes is None or _dc(s, eid) in classes)]
+
+
+def _where(s: Snapshot, eid: str) -> str:
+    """'in Cucina' when the area is known, else the entity name."""
+    area = _info(s, eid).area
+    return f"in {area}" if area else f"({_name(s, eid)})"
+
+
+def _cand(detector: str, level: str, subject: str, title: str, context: str, entities: list[str],
+          resolved: dict[str, str]) -> Candidate:
+    return Candidate(detector, level, subject, title, context, entities,
+                     [{"entity_id": e, "state": st} for e, st in resolved.items()])
+
+
+# --- detectors ---
+
+def window_open_climate(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
+    out = []
+    for eid in _entities(s, "binary_sensor", {"window", "door"}):
+        area = _info(s, eid).area
+        if _state(s, eid) != "on" or not area or not _lasted(s, eid, cfg.window_open_min):
+            continue
+        climates = [c for c in _entities(s, "climate") if _info(s, c).area == area and _state(s, c) not in INACTIVE]
+        if not climates:
+            continue
+        what = "Finestra aperta" if _dc(s, eid) == "window" else "Porta aperta"
+        heat = "il riscaldamento" if any(_state(s, c) == "heat" for c in climates) else "il clima"
+        modes = ", ".join(f"{_name(s, c)} in modalità {_state(s, c)}" for c in climates)
+        out.append(_cand("window_open_climate", "normale", eid, f"{what} in {area} con {heat} acceso",
+                         f"{_name(s, eid)} in {area} è aperta da {_minutes(s, eid)} minuti mentre {modes}.",
+                         [eid, *climates], {eid: "off"}))
+    return out
+
+
+def away_left_on(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
+    persons = _entities(s, "person")
+    if not persons or any(_state(s, p) != "not_home" for p in persons):
+        return []
+    if not all(_lasted(s, p, AWAY_MIN) for p in persons):
+        return []
+    power = {}  # device_id -> highest power reading
+    for p in _entities(s, "sensor", {"power"}):
+        try:
+            w = float(_state(s, p))
+        except ValueError:
+            continue
+        dev = _info(s, p).device_id
+        power[dev] = max(w, power.get(dev, w))
+    items = [c for c in _entities(s, "climate") if _state(s, c) not in INACTIVE]
+    items += [e for e in _entities(s, "light") if _state(s, e) == "on"]
+    items += [e for e in _entities(s, "cover", {"garage", "gate"}) if _state(s, e) == "open"]
+    items += [e for e in _entities(s, "switch") if _state(s, e) == "on"
+              and _info(s, e).device_id and power.get(_info(s, e).device_id, 0) > cfg.high_power_w]
+    if not items:
+        return []
+    desc = "; ".join(f"{_name(s, e)}{' (' + _info(s, e).area + ')' if _info(s, e).area else ''}: {_state(s, e)}"
+                     for e in items)
+    away = min(_minutes(s, p) for p in persons)
+    # shortcut: resolved_when is all-of, so with several persons it closes only when everyone is home
+    return [_cand("away_left_on", "normale", "home", f"Nessuno in casa e {len(items)} cose accese",
+                  f"Nessuno è in casa da {away} minuti. Accesi: {desc}.", items,
+                  {p: "home" for p in persons})]
+
+
+_SAFETY_WHAT = {"moisture": "Perdita d'acqua", "smoke": "Fumo rilevato", "gas": "Gas rilevato",
+                "carbon_monoxide": "Monossido di carbonio rilevato", "safety": "Allarme sicurezza"}
+
+
+def safety_alarm(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
+    hits = [(e, _SAFETY_WHAT[_dc(s, e)], "off") for e in _entities(s, "binary_sensor", SAFETY_CLASSES)
+            if _state(s, e) == "on"]
+    hits += [(e, "Sirena attiva", "off") for e in _entities(s, "siren") if _state(s, e) == "on"]
+    hits += [(e, "Allarme scattato", "disarmed") for e in _entities(s, "alarm_control_panel")
+             if _state(s, e) == "triggered"]
+    return [_cand("safety_alarm", "urgente", e, f"{what} {_where(s, e)}",
+                  f"{what}: {_name(s, e)} {_where(s, e)} è nello stato '{_state(s, e)}'.", [e], {e: ok})
+            for e, what, ok in hits]
+
+
+def door_open_night(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
+    if not s.night:
+        return []
+    hits = [(e, "off") for e in _entities(s, "binary_sensor", {"door", "garage_door"}) if _state(s, e) == "on"]
+    hits += [(e, "closed") for e in _entities(s, "cover", {"garage", "gate"}) if _state(s, e) == "open"]
+    return [_cand("door_open_night", "normale", e, f"{_name(s, e)} aperta di notte {_where(s, e)}",
+                  f"{_name(s, e)} {_where(s, e)} è aperta da {_minutes(s, e)} minuti, di notte.", [e], {e: ok})
+            for e, ok in hits if _lasted(s, e, cfg.door_night_min)]
+
+
+# equality-only resolved_when: "available again" is approximated by the domain's normal state
+_NORMAL = {"binary_sensor": "off", "lock": "locked", "valve": "closed", "alarm_control_panel": "disarmed"}
+
+
+def _critical(s: Snapshot) -> list[str]:
+    return [e for d in CRITICAL_DOMAINS for e in _entities(s, d)] + _entities(s, "binary_sensor", CRITICAL_CLASSES)
+
+
+def critical_unavailable(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
+    return [_cand("critical_unavailable", "normale", e, f"{_name(s, e)} non disponibile {_where(s, e)}",
+                  f"{_name(s, e)} {_where(s, e)} non risponde da {_minutes(s, e)} minuti: "
+                  "potrebbe non proteggere la casa.", [e], {e: _NORMAL[_domain(e)]})
+            for e in _critical(s) if _state(s, e) == "unavailable" and _lasted(s, e, cfg.unavailable_min)]
+
+
+def low_battery(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
+    critical_devs = {_info(s, e).device_id for e in _critical(s)} - {None}
+    out = []
+    for e in _entities(s, "sensor", {"battery"}):
+        try:
+            pct = float(_state(s, e))
+        except ValueError:
+            continue
+        if pct < cfg.battery_pct and _info(s, e).device_id in critical_devs:
+            # shortcut: "back above threshold" is not an equality, so no resolved_when; the info level only notifies
+            out.append(_cand("low_battery", "info", e, f"Batteria scarica: {_name(s, e)} {pct:g}%",
+                             f"{_name(s, e)} {_where(s, e)} ha la batteria al {pct:g}%: va cambiata presto.",
+                             [e], {}))
+    return out
+
+
+DETECTORS: dict[str, Callable[[Snapshot, SentinelConfig], list[Candidate]]] = {
+    "window_open_climate": window_open_climate,
+    "away_left_on": away_left_on,
+    "safety_alarm": safety_alarm,
+    "door_open_night": door_open_night,
+    "critical_unavailable": critical_unavailable,
+    "low_battery": low_battery,
+}
+
+LABELS: dict[str, str] = {
+    "window_open_climate": "Finestra aperta con clima acceso",
+    "away_left_on": "Casa vuota con cose accese",
+    "safety_alarm": "Allarme sicurezza",
+    "door_open_night": "Porta aperta di notte",
+    "critical_unavailable": "Dispositivo critico non disponibile",
+    "low_battery": "Batteria scarica",
+}
