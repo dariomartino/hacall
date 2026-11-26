@@ -280,3 +280,10 @@ class Store:
         rows = await self._all("SELECT * FROM requests WHERE substr(dedupe_key, 1, ?) = ? AND status = ? "
                                "ORDER BY created_at DESC LIMIT ?", len(dedupe_prefix), dedupe_prefix, status, limit)
         return [_request(r) for r in rows]
+
+    async def unresolved_requests(self, dedupe_prefix: str, since: float) -> list[CallRequest]:
+        """Requests with the prefix still open, or created since `since` and not resolved, oldest first."""
+        rows = await self._all("SELECT * FROM requests WHERE substr(dedupe_key, 1, ?) = ? AND (status IN "
+                               "('notified', 'waiting', 'calling') OR (created_at >= ? AND status != 'resolved')) "
+                               "ORDER BY created_at", len(dedupe_prefix), dedupe_prefix, since)
+        return [_request(r) for r in rows]

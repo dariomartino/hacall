@@ -346,13 +346,13 @@ Il Sentinel guarda gli stati di Home Assistant e, quando trova un problema, invi
 | Rilevatore (`id`) | Quando scatta | Livello |
 |---|---|---|
 | Finestra aperta con clima acceso (`window_open_climate`) | Finestra o porta aperta da più di `sentinel_window_open_min` minuti con un `climate` nella stessa area non spento | normale |
-| Casa vuota con cose accese (`away_left_on`) | Tutte le `person` sono fuori da più di 10 minuti e restano accesi clima, luci, garage/cancello aperti o prese con consumo oltre `sentinel_high_power_w` | normale |
+| Casa vuota con cose accese (`away_left_on`) | Nessuna `person` è in stato `home` da più di 10 minuti (anche le zone con nome, come "Lavoro", contano come fuori) e restano accesi clima, luci, garage/cancello aperti o prese con consumo oltre `sentinel_high_power_w` | normale |
 | Allarme sicurezza (`safety_alarm`) | Sensore di acqua, fumo, gas, monossido o sicurezza attivo, sirena accesa, allarme scattato. Subito, senza attesa e senza filtro AI | urgente |
 | Porta aperta di notte (`door_open_night`) | Porta, garage o cancello aperti da più di `sentinel_door_night_min` minuti nelle ore di silenzio | normale |
 | Dispositivo critico non disponibile (`critical_unavailable`) | Allarme, serratura, valvola o sensore acqua/fumo/gas non disponibile da più di `sentinel_unavailable_min` minuti | normale |
 | Batteria scarica (`low_battery`) | Batteria sotto `sentinel_battery_pct`% su un dispositivo critico (come sopra) | info |
 
-Senza nessuna `person` i rilevatori "casa vuota" restano spenti; un rilevatore senza entità corrispondenti non fa nulla.
+Senza nessuna `person` i rilevatori "casa vuota" restano spenti; un rilevatore senza entità corrispondenti non fa nulla. "Casa vuota" avvisa una sola volta per uscita: torna attivo solo quando qualcuno rientra.
 
 | Opzione | Default | Significato |
 |---|---|---|
@@ -363,12 +363,12 @@ Senza nessuna `person` i rilevatori "casa vuota" restano spenti; un rilevatore s
 | `sentinel_unavailable_min` | `30` | Minuti di dispositivo non disponibile |
 | `sentinel_battery_pct` | `10` | Soglia batteria (%) |
 | `sentinel_high_power_w` | `200` | Consumo (W) oltre cui una presa conta come "accesa" |
-| `sentinel_llm_per_hour` | `20` | Valutazioni AI all'ora |
-| `sentinel_max_calls_per_week` | `2` | Tetto settimanale di chiamate |
+| `sentinel_llm_per_hour` | `20` | Valutazioni AI all'ora. `0` spegne il filtro AI: ogni caso passa col livello del rilevatore |
+| `sentinel_max_calls_per_week` | `2` | Tetto settimanale di richieste Sentinel di livello normale (chiamate o no) |
 
-- **Tetto settimanale**: oltre `sentinel_max_calls_per_week` richieste di livello normale in 7 giorni, le successive arrivano come sola notifica (livello info), senza chiamata. Le urgenti non sono mai limitate.
+- **Tetto settimanale**: oltre `sentinel_max_calls_per_week` richieste Sentinel di livello normale in 7 giorni (conta le richieste inviate, anche se non sono diventate chiamate), le successive arrivano come sola notifica (livello info), senza chiamata. Le urgenti non sono mai limitate.
 - **Non segnalare più**: nella notifica silenzia quello specifico caso (la sua `dedupe_key`, ad esempio quella finestra), non l'intero rilevatore. Per spegnere un rilevatore usa `sentinel_disabled_detectors`.
-- **Filtro AI**: prima di chiamare, un LLM di testo (Gemini gratuito con `google_api_key`, altrimenti OpenAI) conferma o scarta il caso, può abbassarne il livello e scrive il contesto, tenendo conto dei casi che hai già ignorato. Se manca l'LLM, la quota oraria è finita o la chiamata fallisce (20 s), il caso passa comunque col livello del rilevatore: meglio una notifica in più che un problema perso.
+- **Filtro AI**: prima di chiamare, un LLM di testo (Gemini gratuito con `google_api_key`, altrimenti OpenAI) conferma o scarta il caso, può abbassarne il livello e scrive il contesto, tenendo conto dei casi che hai già ignorato. Le batterie scariche (solo notifica) e gli allarmi di sicurezza non passano dal filtro. Se manca l'LLM, la quota oraria è finita o la chiamata fallisce (20 s), il caso passa comunque col livello del rilevatore: meglio una notifica in più che un problema perso.
 
 ## Sviluppo
 

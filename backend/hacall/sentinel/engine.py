@@ -23,6 +23,11 @@ NEGATIVES = 10  # past ignored requests of the same detector shown to the triage
 NEGATIVE_CHARS = 200  # keeps the triage prompt small
 WEEK = 7 * 86400
 BATTERY_REARM_MARGIN = 5  # percentage points above the threshold before low_battery can fire again
+# state changes of these domains trigger an immediate evaluation (safety); timed detectors wait for the tick
+KICK_DOMAINS = {"binary_sensor", "siren", "alarm_control_panel"}
+KICK_DEBOUNCE = 1.0  # seconds: a burst of events is merged into one evaluation
+NOT_THERE = {"unavailable", "unknown"}
+SEED_WINDOW = 86400  # keys fired in the last day are not re-notified after an add-on restart
 
 
 class Triage(Protocol):
@@ -47,7 +52,9 @@ class Sentinel:
         # keys fired in the current occurrence -> consecutive periodic evaluations without the candidate;
         # a key fires once per occurrence and is re-armed only when its condition goes away
         self._active: dict[str, int] = {}
+        self._ents: dict[str, set[str]] = {}  # entities of each active key, to tell "gone" from "HA not ready"
         self._lock = asyncio.Lock()
+        self._triage_lock = asyncio.Lock()  # one triage at a time: the weekly cap must see earlier submits
         self._kicked = False
         self._bg: set[asyncio.Task] = set()
 
@@ -57,6 +64,10 @@ class Sentinel:
         await self._refresh()
         self._sync()
         self._active = {k: 0 for k in self.esc.open_keys() if k.startswith(PREFIX)}  # adopt after a restart
+        # also recent ignored/handled/info_sent ones: persistent conditions must not re-alert on every restart
+        for r in await self.deps.store.unresolved_requests(PREFIX, self._now() - SEED_WINDOW):
+            self._active[r.dedupe_key] = 0
+            self._ents[r.dedupe_key] = {*r.entities, *(c.entity_id for c in r.resolved_when)}
         self.deps.ha.add_state_listener(self._on_state)
         self.deps.ha.add_connect_listener(self._on_connect)
         self._spawn(self._every(self._interval, self.evaluate))
@@ -69,8 +80,7 @@ class Sentinel:
     async def evaluate(self) -> None:
         if not self.cfg.enabled:
             return
-        async with self._lock:
-            await self._evaluate(count_misses=True)
+        await self._run(count_misses=True)
 
     # HA callbacks
     def _on_state(self, entity_id: str) -> None:
@@ -82,7 +92,7 @@ class Sentinel:
             self._state[entity_id], self._since[entity_id] = st.get("state"), self._now()
         else:
             return  # attribute-only change: duration and detectors unaffected
-        if not self._kicked:  # coalesce bursts into one evaluation
+        if entity_id.split(".", 1)[0] in KICK_DOMAINS and not self._kicked:
             self._kicked = True
             self._spawn(self._kick())
 
@@ -92,11 +102,32 @@ class Sentinel:
 
     # internals
     async def _kick(self) -> None:
+        await asyncio.sleep(KICK_DEBOUNCE)  # events meanwhile join this evaluation
+        self._kicked = False
+        # misses count on periodic runs only: a burst of events (e.g. during a reconnect, while the
+        # state cache refills) must not close requests
+        await self._run(count_misses=False)
+
+    async def _run(self, count_misses: bool) -> None:
         async with self._lock:
-            self._kicked = False
-            # misses count on periodic runs only: a burst of events (e.g. during a reconnect, while the
-            # state cache refills) must not close requests
-            await self._evaluate(count_misses=False)
+            pending = await self._evaluate(count_misses)
+        # triage (LLM, up to 20 s each) runs outside the lock: it never delays a safety alarm
+        async with self._triage_lock:
+            for key, c, states in pending:
+                await self._review(key, c, states)
+
+    async def _review(self, key: str, c: Candidate, states: dict) -> None:
+        try:
+            c = await self._triage(c, states)
+            if c is not None and key in self._active:  # not closed while triaging
+                await self.esc.submit(self._data(c, key), None)
+        except Exception:
+            log.exception("sentinel candidate %s failed, retrying next run", key)
+            self._forget(key)
+
+    def _forget(self, key: str) -> None:
+        self._active.pop(key, None)
+        self._ents.pop(key, None)
 
     def _sync(self) -> None:
         now = self._now()
@@ -112,51 +143,64 @@ class Sentinel:
         except Exception:
             log.exception("sentinel registry refresh failed, keeping the previous one")
 
-    async def _evaluate(self, count_misses: bool) -> None:
+    async def _evaluate(self, count_misses: bool) -> list[tuple[str, Candidate, dict]]:
+        """Submits safety and info candidates at once; returns the others, to be triaged."""
         states = {s["entity_id"]: s for s in self.deps.ha.all_states()}
         if not self.deps.ha.ready or not states:  # not connected, or the state cache is refilling
-            return
+            return []
         local, st = self._local_now(), self.deps.settings
         snap = Snapshot(states, dict(self._since), self._now(), local,
                         quiet_end(local, st.quiet_hours_start, st.quiet_hours_end) is not None, self._registry)
-        seen = set()
+        cands = []
         for det, fn in DETECTORS.items():
             if det in self.cfg.disabled_detectors:
                 continue
             try:
-                cands = fn(snap, self.cfg)
+                cands += fn(snap, self.cfg)
             except Exception:
                 log.exception("sentinel detector %s failed", det)
-                continue
-            for c in cands:
-                key = f"{PREFIX}{c.detector}:{c.subject}"
-                seen.add(key)
-                if key in self._active:
-                    self._active[key] = 0
-                    continue
+        cands.sort(key=lambda c: c.detector != "safety_alarm")  # safety first
+        seen, pending = set(), []
+        for c in cands:
+            key = f"{PREFIX}{c.detector}:{c.subject}"
+            seen.add(key)
+            if key in self._active:
                 self._active[key] = 0
-                try:
-                    if await self.deps.store.is_suppressed(key) or key in self.esc.open_keys():
-                        continue
-                    if c.detector != "safety_alarm":  # always urgente: never triaged nor capped
-                        c = await self._triage(c, states)
-                    if c is not None:
-                        await self.esc.submit(self._data(c, key), None)
-                except Exception:
-                    log.exception("sentinel candidate %s failed, retrying next run", key)
-                    del self._active[key]
-        if not count_misses:
-            return
+                continue
+            self._active[key] = 0
+            self._ents[key] = {*c.entities, *(r["entity_id"] for r in c.resolved_when)}
+            try:
+                if await self.deps.store.is_suppressed(key) or key in self.esc.open_keys():
+                    continue
+                # safety is always urgente (never triaged nor capped); info can never call
+                if c.detector == "safety_alarm" or c.level == "info":
+                    await self.esc.submit(self._data(c, key), None)
+                else:
+                    pending.append((key, c, states))
+            except Exception:
+                log.exception("sentinel candidate %s failed, retrying next run", key)
+                self._forget(key)
+        if count_misses:
+            await self._misses(seen, states)
+        return pending
+
+    async def _misses(self, seen: set[str], states: dict) -> None:
         open_keys = self.esc.open_keys()
+        anyone_home = any(s.get("state") == "home" for e, s in states.items() if e.startswith("person."))
         for key in [k for k in self._active if k not in seen]:
             det, _, subject = key[len(PREFIX):].partition(":")
+            if any((states.get(e) or {}).get("state", "unknown") in NOT_THERE for e in self._ents.get(key, ())):
+                continue  # HA starting or device offline: a missing candidate proves nothing
             if det == "low_battery" and not self._battery_recovered(states.get(subject)):
                 self._active[key] = 0  # hysteresis: 9%/10% flapping must not re-notify
+                continue
+            if det == "away_left_on" and not anyone_home:
+                self._active[key] = 0  # once per away period, even if the items turn off and on again
                 continue
             self._active[key] += 1
             if self._active[key] < MISSES_TO_CLOSE:
                 continue
-            del self._active[key]
+            self._forget(key)
             if key in open_keys and det not in NO_ENGINE_CLOSE:
                 try:
                     await self.esc.resolve_key(key)
@@ -167,7 +211,10 @@ class Sentinel:
         store = self.deps.store
         ignored = await store.recent_requests(f"{PREFIX}{c.detector}:", "ignored", NEGATIVES)
         negatives = [f"{r.title}: {r.context}"[:NEGATIVE_CHARS] for r in ignored]
-        c = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, negatives)
+        reviewed = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, negatives)
+        if reviewed is None:
+            log.info("sentinel triage discarded %s:%s", c.detector, c.subject)
+        c = reviewed
         if c is None or c.level != "normale":
             return c
         if await store.count_requests(PREFIX, "normale", self._now() - WEEK) >= self.cfg.max_calls_per_week:

@@ -141,3 +141,8 @@ async def test_store_count_and_recent(tmp_path):
     assert await store.count_requests("sentinel:window", "info", 0.0) == 0
     assert [r.created_at for r in await store.recent_requests("sentinel:", "notified", 2)] == [100.0, 100.0]
     await store.close()
+
+
+async def test_zero_per_hour_disables_triage():
+    llm = FakeLLM({"confirm": False, "level": "info", "context": "x"})
+    assert await Triage(llm, 0).review(cand(), {}, []) == cand()  # documented: 0 = everything passes

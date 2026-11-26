@@ -314,6 +314,11 @@ async def test_no_evaluation_while_state_cache_refills(fake_ha, env):
     e.ha.ready = True
     await e.s.evaluate()
     await e.s.evaluate()
+    assert e.esc.resolved == []  # WIN still missing from the cache: not a miss
+    await set_state(e, CLIMA, "off")
+    await set_state(e, WIN, "on", {"device_class": "window"})
+    await e.s.evaluate()
+    await e.s.evaluate()
     assert e.esc.resolved == [KEY]
 
 
@@ -354,3 +359,141 @@ async def test_low_battery_rearms_only_well_above_threshold(fake_ha, env):
     await set_state(e, "sensor.b", "8", {"device_class": "battery"})
     await e.s.evaluate()
     assert len(e.esc.subs) == 2
+
+
+async def test_only_safety_domains_kick_and_bursts_merge(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("light.l", "off")
+    e = await env()
+    runs = []
+    orig = e.s._evaluate
+
+    async def counting(count_misses):
+        runs.append(count_misses)
+        return await orig(count_misses)
+    e.s._evaluate = counting
+    e.clock.advance(1)
+    await set_state(e, "light.l", "on")
+    assert e.s._since["light.l"] == e.clock()  # duration tracked for every entity
+    await asyncio.sleep(1.3)
+    assert runs == []  # not a kick domain: the periodic tick covers it
+    for v in ("off", "on", "off", "on"):
+        await set_state(e, WIN, v, {"device_class": "window"})
+    await wait_for(lambda: runs)
+    await asyncio.sleep(1.3)
+    assert runs == [False]
+
+
+class GateTriage(PassTriage):
+    def __init__(self):
+        super().__init__()
+        self.gate = asyncio.Event()
+
+    async def review(self, c, states, negatives):
+        self.calls.append(c)
+        await self.gate.wait()
+        return c
+
+
+async def test_slow_triage_does_not_delay_safety(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("binary_sensor.fumo", "on", {"device_class": "smoke"})
+    e = await env()
+    e.s.triage = e.triage = GateTriage()
+    e.clock.advance(16)
+    run = asyncio.create_task(e.s.evaluate())
+    await wait_for(lambda: e.triage.calls)  # window candidate stuck in triage
+    assert [d["dedupe_key"] for d in e.esc.subs] == ["sentinel:safety_alarm:binary_sensor.fumo"]
+    # a new alarm while the triage is still pending goes through the event kick, not behind it
+    await set_state(e, "binary_sensor.gas", "on", {"device_class": "gas"})
+    await wait_for(lambda: len(e.esc.subs) == 2)
+    assert e.esc.subs[1]["dedupe_key"] == "sentinel:safety_alarm:binary_sensor.gas" and not run.done()
+    e.triage.gate.set()
+    await run
+    assert [d["dedupe_key"] for d in e.esc.subs][2:] == [KEY]
+
+
+async def test_triage_discard_logged(fake_ha, env, caplog):
+    kitchen(fake_ha)
+    e = await env()
+
+    async def no(c, states, negatives):
+        return None
+    e.triage.review = no
+    e.clock.advance(16)
+    with caplog.at_level("INFO", logger="hacall.sentinel.engine"):
+        await e.s.evaluate()
+    assert e.esc.subs == [] and f"discarded window_open_climate:{WIN}" in caplog.text
+
+
+async def test_unavailable_entity_does_not_count_as_miss(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+    e.clock.advance(16)
+    await e.s.evaluate()
+    await set_state(e, CLIMA, "unavailable")  # HA restarting: the detector stops firing
+    for _ in range(3):
+        await e.s.evaluate()
+    assert e.esc.resolved == [] and KEY in e.s._active
+    await set_state(e, CLIMA, "off")
+    await e.s.evaluate()
+    await e.s.evaluate()
+    assert e.esc.resolved == [KEY]
+
+
+def battery_lock(fake_ha):
+    fake_ha.add_state("lock.l", "locked")
+    fake_ha.add_state("sensor.b", "9", {"device_class": "battery"})
+    fake_ha.entity_registry = [{"entity_id": "lock.l", "device_id": "d1"}, {"entity_id": "sensor.b", "device_id": "d1"}]
+
+
+async def test_info_skips_triage(fake_ha, env):
+    battery_lock(fake_ha)
+    e = await env()
+    await e.s.evaluate()
+    assert [d["level"] for d in e.esc.subs] == ["info"] and e.triage.calls == []
+
+
+@pytest.mark.parametrize("status,age_h,resent", [("info_sent", 1, False), ("ignored", 23, False),
+                                                 ("resolved", 1, True), ("info_sent", 25, True)])
+async def test_recent_keys_seeded_from_store_on_start(fake_ha, env, tmp_path, status, age_h, resent):
+    battery_lock(fake_ha)
+    from hacall.requests import CallRequest, Condition
+    store = await Store.open(tmp_path / "seed.sqlite")
+    await store.add_request(CallRequest(id="r1", title="t", context="c", level="info",
+                                        dedupe_key="sentinel:low_battery:sensor.b",
+                                        created_at=time.time() - age_h * 3600, entities=["sensor.b"],
+                                        resolved_when=[Condition("lock.l", "locked")], status=status))
+    await store.close()
+    e = await env()
+    e.s.deps.store = await Store.open(tmp_path / "seed.sqlite")
+    await e.s.start()  # restart against the seeded store
+    await e.s.evaluate()
+    assert bool(e.esc.subs) is resent
+    if not resent:
+        assert e.s._ents["sentinel:low_battery:sensor.b"] == {"sensor.b", "lock.l"}
+    await e.s.deps.store.close()
+
+
+async def test_away_left_on_once_per_away_period(fake_ha, env):
+    fake_ha.add_state("person.dario", "Lavoro")
+    fake_ha.add_state("light.l", "on")
+    e = await env()
+    away = "sentinel:away_left_on:home"
+    e.clock.advance(11)
+    await e.s.evaluate()
+    assert [d["dedupe_key"] for d in e.esc.subs] == [away]
+    await set_state(e, "light.l", "off")
+    for _ in range(3):
+        await e.s.evaluate()
+    await set_state(e, "light.l", "on")
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 1 and e.esc.resolved == []  # same away period: no re-fire
+    await set_state(e, "person.dario", "home")
+    await e.s.evaluate()
+    await e.s.evaluate()
+    assert e.esc.resolved == [away] and away not in e.s._active
+    await set_state(e, "person.dario", "not_home")
+    e.clock.advance(11)
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 2  # a new away period
