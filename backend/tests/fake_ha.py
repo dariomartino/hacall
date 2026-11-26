@@ -1,5 +1,6 @@
 """Fake Home Assistant WebSocket server (test-only), real HA WS protocol shapes."""
 import json
+import re
 from datetime import datetime, timezone
 
 from aiohttp import WSMsgType, web
@@ -16,11 +17,19 @@ class FakeHA:
         self.events: list[dict] = []
         self.exposed: dict[str, dict] = {}
         self._fail: str | None = None
+        self.entity_registry: list[dict] = []
+        self.devices: list[dict] = []
+        self.areas: list[dict] = []
+        self.labels: list[dict] = []
+        self.automation_configs: dict[str, dict] = {}
+        self.validate_error: str | None = None
+        self.new_entity_labels: list[str] = []
         self.hang_next: str | None = None
         self._conns: list[web.WebSocketResponse] = []
         self._subs: list[tuple[web.WebSocketResponse, int, str]] = []
         app = web.Application()
         app.router.add_get("/api/websocket", self._ws)
+        app.router.add_route("*", "/api/config/automation/config/{id}", self._rest_automation)
         self._server = TestServer(app)
 
     @property
@@ -71,6 +80,33 @@ class FakeHA:
                 await ws.send_json({"id": mid, "type": "event", "event": {
                     "event_type": event_type, "data": data, "context": {"id": context_id}}})
 
+    async def _rest_automation(self, request):
+        if request.headers.get("Authorization") != f"Bearer {self.token}":
+            return web.Response(status=401)
+        aid = request.match_info["id"]
+        if request.method == "GET":
+            if aid not in self.automation_configs:
+                return web.Response(status=404)
+            return web.json_response(self.automation_configs[aid])
+        if request.method == "POST":
+            cfg = await request.json()
+            self.automation_configs[aid] = cfg
+            eid = "automation." + re.sub(r"\W+", "_", cfg.get("alias", aid).lower()).strip("_")
+            if not any(e["unique_id"] == aid for e in self.entity_registry):
+                self.entity_registry.append({"entity_id": eid, "unique_id": aid, "platform": "automation",
+                                             "device_id": None, "area_id": None,
+                                             "labels": list(self.new_entity_labels)})
+            await self.set_state(eid, "on", {"friendly_name": cfg.get("alias", aid), "id": aid})
+            return web.json_response({"result": "ok"})
+        if request.method == "DELETE":
+            if self.automation_configs.pop(aid, None) is None:
+                return web.Response(status=404)
+            for e in [e for e in self.entity_registry if e["unique_id"] == aid]:
+                self.entity_registry.remove(e)
+                self.states.pop(e["entity_id"], None)
+            return web.json_response({"result": "ok"})
+        return web.Response(status=405)
+
     async def _ws(self, request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
@@ -110,6 +146,26 @@ class FakeHA:
                                            "service_data": m.get("service_data", {})})
         elif t == "homeassistant/expose_entity/list":
             ok["result"] = {"exposed_entities": self.exposed}
+        elif t == "config/entity_registry/list":
+            ok["result"] = self.entity_registry
+        elif t == "config/entity_registry/update":
+            for e in self.entity_registry:
+                if e["entity_id"] == m["entity_id"]:
+                    e["labels"] = m["labels"]
+        elif t == "config/device_registry/list":
+            ok["result"] = self.devices
+        elif t == "config/area_registry/list":
+            ok["result"] = self.areas
+        elif t == "config/label_registry/list":
+            ok["result"] = self.labels
+        elif t == "config/label_registry/create":
+            lab = {"label_id": re.sub(r"\W+", "_", m["name"].lower()), "name": m["name"]}
+            self.labels.append(lab)
+            ok["result"] = lab
+        elif t == "validate_config":
+            bad = {"valid": False, "error": self.validate_error}
+            good = {"valid": True, "error": None}
+            ok["result"] = {"triggers": bad if self.validate_error else good, "conditions": good}
         elif t == "fire_event":
             self.events.append({"event_type": m["event_type"], "event_data": m.get("event_data", {})})
         await ws.send_json(ok)

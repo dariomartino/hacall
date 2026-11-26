@@ -112,6 +112,29 @@ class HAClient:
     async def fire_event(self, event_type: str, data: dict) -> None:
         await self._command({"type": "fire_event", "event_type": event_type, "event_data": data})
 
+    async def command(self, msg: dict):
+        """Any WS command (registries, validate_config, ...)."""
+        return await self._command(msg)
+
+    def _rest_base(self) -> str:
+        u = self._url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        u = u.removesuffix("/websocket").rstrip("/")
+        return u if u.endswith("/api") else u + "/api"
+
+    async def rest(self, method: str, path: str, json: dict | None = None):
+        if self._session is None:
+            raise HAError("not_connected")
+        try:
+            async with self._session.request(
+                    method, self._rest_base() + path, json=json,
+                    headers={"Authorization": f"Bearer {self._token}"},
+                    timeout=aiohttp.ClientTimeout(total=self._cmd_timeout)) as r:
+                if r.status >= 400:
+                    raise HAError(f"http {r.status}")
+                return await r.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            raise HAError(f"rest failed: {e}")
+
     async def _command(self, msg: dict):
         if not self.connected or self._ws is None:
             raise HAError("not_connected")
