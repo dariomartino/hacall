@@ -18,6 +18,7 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 | `google_api_key` | Chiave API Google AI Studio, per i profili `gemini_live` (segreto) |
 | `openai_api_key` | Chiave API OpenAI (segreto, facoltativa) |
 | `anthropic_api_key`, `deepgram_api_key`, `elevenlabs_api_key` | Chiavi dei componenti dei profili `cascaded` (segreti, facoltative) |
+| `rules_model` | Facoltativo: modello che scrive le regole create dall'app (default `gemini-flash-latest` con `google_api_key`, altrimenti `gpt-5-mini`) |
 | `confirm_model` | Facoltativo: modello che trascrive la conferma vocale per `gemini_live` e `cascaded` (default `gemini-2.5-flash` con `google_api_key`, altrimenti `gpt-4o-mini-transcribe`) |
 | `voice_profiles` | Lista di profili voce, vedi "Scegliere la voce" |
 | `fallback_voice_profile` | Facoltativo: profilo di riserva, deve esistere in `voice_profiles` |
@@ -323,6 +324,16 @@ Annullare "Non segnalare più":
 ### Cosa vede l'AI
 
 Le entità elencate all'AI sono quelle esposte ad Assist (Impostazioni → Assistenti vocali → Esponi); se non ne hai esposta nessuna, vale `allowed_services`/`readable_domains`. Le azioni restano comunque limitate ad `allowed_services` (più le `allowed_actions` della singola regola) e i domini critici chiedono sempre conferma vocale.
+
+## Creare una regola dall'app
+
+Dall'app apri **Regole** (elenco) → **Nuova regola**, descrivi in parole cosa vuoi (ad esempio "chiamami se la porta del garage resta aperta più di 10 minuti"; ci sono 6 esempi da toccare) e premi **Genera**. L'app mostra il riassunto e il YAML dell'automazione: se va bene **Crea regola**, altrimenti scrivi cosa cambiare e premi **Aggiorna**. **Modifica** riapre una regola esistente con la stessa procedura.
+
+- L'automazione è scritta da un LLM: Gemini (`gemini-flash-latest`) se `google_api_key` è impostata, altrimenti OpenAI (`gpt-5-mini`) con `openai_api_key`. Senza nessuna delle due la generazione risponde 503 `rules_llm_unavailable`. L'opzione `rules_model` cambia il modello.
+- Le azioni dell'automazione sono sempre e solo l'evento `ha_voice_call_request`, costruito dal backend: l'LLM sceglie solo trigger, condizioni e contenuto della richiesta, mai altre azioni.
+- Le entità devono esistere in Home Assistant, e Home Assistant valida trigger e condizioni; se qualcosa non torna l'app mostra il motivo.
+- Le regole create hanno l'etichetta `ha_voice_call`. L'elenco dell'app mostra le automazioni con quell'etichetta, comprese quelle scritte a mano.
+- Puoi modificarle o eliminarle anche in Home Assistant: Impostazioni → Automazioni, filtro etichetta `ha_voice_call`.
 
 ## Sviluppo
 
