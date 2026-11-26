@@ -1,6 +1,7 @@
 package com.dario.hacall.ui.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Phone
@@ -26,6 +27,15 @@ sealed class Screen(
         icon = Icons.Default.History,
         isTopLevel = true
     )
+
+    object Rules : Screen(
+        route = "rules",
+        title = "Regole",
+        icon = Icons.AutoMirrored.Filled.List,
+        isTopLevel = true
+    )
+
+    object NewRule : Screen(route = "new_rule", title = "Nuova regola")
 
     object Settings : Screen(
         route = "settings",
@@ -56,6 +66,6 @@ sealed class Screen(
     }
 
     companion object {
-        val topLevelScreens = listOf(Home, History, Settings)
+        val topLevelScreens = listOf(Home, History, Rules, Settings)
     }
 }

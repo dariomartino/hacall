@@ -110,6 +110,33 @@ data class RequestDto(
     @SerialName("call_id") val callId: String? = null
 )
 
+@Serializable private data class DraftReq(
+    val text: String,
+    @SerialName("previous_draft_id") val previousDraftId: String? = null
+)
+@Serializable private data class CreateRuleReq(@SerialName("draft_id") val draftId: String)
+@Serializable private data class EnabledReq(val enabled: Boolean)
+
+@Serializable
+data class RuleDraftDto(
+    @SerialName("draft_id") val draftId: String,
+    val summary: String = "",
+    val alias: String = "",
+    val level: String = "",
+    val yaml: String = ""
+)
+
+@Serializable
+data class RuleDto(
+    val id: String,
+    @SerialName("entity_id") val entityId: String? = null,
+    val alias: String = "",
+    val description: String = "",
+    val enabled: Boolean = true,
+    @SerialName("last_triggered") val lastTriggered: String? = null,
+    val yaml: String? = null
+)
+
 class BackendApi(
     baseUrl: String,
     private val deviceKey: String?,
@@ -181,10 +208,40 @@ class BackendApi(
 
     suspend fun call(id: String): CallDetailDto =
         json.decodeFromString(execute("GET", "/api/calls/$id"))
+
+    suspend fun draftRule(text: String, previousDraftId: String?): RuleDraftDto =
+        json.decodeFromString(execute("POST", "/api/rules/draft", json.encodeToString(DraftReq(text, previousDraftId))))
+
+    suspend fun createRule(draftId: String): RuleDto =
+        json.decodeFromString(execute("POST", "/api/rules", json.encodeToString(CreateRuleReq(draftId))))
+
+    suspend fun rules(): List<RuleDto> =
+        json.decodeFromString(ListSerializer(RuleDto.serializer()), execute("GET", "/api/rules"))
+
+    suspend fun rule(id: String): RuleDto =
+        json.decodeFromString(execute("GET", "/api/rules/$id"))
+
+    suspend fun setRuleEnabled(id: String, enabled: Boolean) {
+        execute("PUT", "/api/rules/$id/enabled", json.encodeToString(EnabledReq(enabled)))
+    }
+
+    suspend fun deleteRule(id: String) {
+        execute("DELETE", "/api/rules/$id")
+    }
 }
 
 /** One client (and connection pool) for the screens' REST calls. */
 internal val sharedHttpClient by lazy { OkHttpClient() }
+
+/** Rules endpoints: 422 detail is already Italian and shown as-is. */
+fun rulesErrorMessage(e: Throwable): String = when {
+    e is BackendException && e.code == 422 -> e.detail
+    e is BackendException && e.code == 503 ->
+        "Nessun modello AI configurato per creare regole (serve google_api_key o openai_api_key)"
+    e is BackendException && e.code == 502 -> "Home Assistant non raggiungibile"
+    e is BackendException && e.code == 404 -> "Bozza o regola non trovata, riprova"
+    else -> backendErrorMessage(e)
+}
 
 fun backendErrorMessage(e: Throwable): String = when {
     e is java.io.IOException -> "Backend non raggiungibile"

@@ -6,6 +6,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -20,6 +21,8 @@ import com.dario.hacall.ui.home.HomeScreen
 import com.dario.hacall.ui.personas.PersonaEditScreen
 import com.dario.hacall.ui.personas.PersonasScreen
 import com.dario.hacall.ui.personas.PersonasViewModel
+import com.dario.hacall.ui.rules.NewRuleScreen
+import com.dario.hacall.ui.rules.RulesScreen
 import com.dario.hacall.ui.settings.SettingsScreen
 
 @Composable
@@ -93,6 +96,24 @@ fun NavGraph(
                 arguments = listOf(navArgument("callId") { type = NavType.StringType })
             ) { entry ->
                 CallDetailScreen(entry.arguments?.getString("callId") ?: "", onBack = { navController.popBackStack() })
+            }
+
+            composable(Screen.Rules.route) { entry ->
+                val created by entry.savedStateHandle.getStateFlow("ruleCreated", false).collectAsState()
+                RulesScreen(
+                    justCreated = created,
+                    onCreatedShown = { entry.savedStateHandle["ruleCreated"] = false },
+                    onNew = { navController.navigate(Screen.NewRule.route) }
+                )
+            }
+            composable(Screen.NewRule.route) {
+                NewRuleScreen(
+                    onBack = { navController.popBackStack() },
+                    onCreated = {
+                        navController.previousBackStackEntry?.savedStateHandle?.set("ruleCreated", true)
+                        navController.popBackStack()
+                    }
+                )
             }
 
             // 5. Settings Screen

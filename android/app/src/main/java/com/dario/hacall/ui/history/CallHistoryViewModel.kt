@@ -33,11 +33,11 @@ fun statusLabel(status: String) = when (status) {
     else -> status
 }
 
-private typealias ApiFactory = (String, String?) -> BackendApi
+internal typealias ApiFactory = (String, String?) -> BackendApi
 
-private val defaultFactory: ApiFactory = { url, key -> BackendApi(url, key, sharedHttpClient) }
+internal val defaultFactory: ApiFactory = { url, key -> BackendApi(url, key, sharedHttpClient) }
 
-private suspend fun UserPreferences.api(factory: ApiFactory, io: CoroutineDispatcher): BackendApi {
+internal suspend fun UserPreferences.api(factory: ApiFactory, io: CoroutineDispatcher): BackendApi {
     val url = userSettingsFlow.first().backendUrl
     return factory(url, withContext(io) { deviceKey })
 }
