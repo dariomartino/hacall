@@ -53,6 +53,7 @@ class Settings(BaseModel):
     elevenlabs_api_key: str = ""
     debug: bool = False  # Pipecat DEBUG logs, for diagnosing provider problems
     confirm_model: str = ""  # spoken-confirmation transcriber model; "" = provider default
+    rules_model: str = ""  # rule-drafting text LLM model; "" = provider default
     voice_profiles: list[VoiceProfile]
     default_voice_profile: str
     fallback_voice_profile: str | None = None
