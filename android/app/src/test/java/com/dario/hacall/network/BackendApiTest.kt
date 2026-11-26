@@ -137,4 +137,14 @@ class BackendApiTest {
         assertThat(req.path).isEqualTo("/health")
         assertThat(req.getHeader("Authorization")).isNull()
     }
+
+    @Test
+    fun draftRuleOutlivesShortDefaultReadTimeoutAndParsesActions() = runTest {
+        server.enqueue(MockResponse().setBodyDelay(1500, java.util.concurrent.TimeUnit.MILLISECONDS).setBody(
+            """{"draft_id":"d1","summary":"s","alias":"a","level":"urgente","yaml":"y",
+               "actions":[{"service":"light.turn_on","entity_id":"light.x","auto_ok":true}]}"""))
+        val short = OkHttpClient.Builder().readTimeout(500, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        val d = BackendApi(server.url("/").toString().trimEnd('/'), "k", short).draftRule("t", null)
+        assertThat(d.actions).containsExactly(RuleActionDto("light.turn_on", "light.x", true))
+    }
 }

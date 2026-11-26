@@ -90,4 +90,13 @@ class RulesViewModelTest {
         coVerify { api.deleteRule("r1") }
         assertThat(vm.uiState.value.rules.map { it.id }).containsExactly("r2")
     }
+
+    @Test fun rulesErrorClearedOnNextAction() {
+        coEvery { api.deleteRule("r1") } throws BackendException(502, "ha_unavailable")
+        val vm = RulesViewModel(prefs, factory, d)
+        vm.delete("r1")
+        assertThat(vm.uiState.value.error).isNotNull()
+        vm.toggle("r1", false)
+        assertThat(vm.uiState.value.error).isNull()
+    }
 }

@@ -38,6 +38,7 @@ class RulesViewModel(
     init { refresh() }
 
     private fun run(block: suspend (BackendApi) -> Unit) {
+        _uiState.update { it.copy(error = null) }  // a repeated identical error must re-trigger the snackbar
         viewModelScope.launch {
             try {
                 block(prefs.api(apiFactory, io))

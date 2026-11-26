@@ -24,7 +24,6 @@ class ActiveCallActivity : ComponentActivity() {
         const val EXTRA_CALL_ID = "call_id"
         const val EXTRA_TITLE = "title"
         const val EXTRA_PROMPT = "prompt"
-        const val EXTRA_PRIORITY = "priority"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,6 +55,7 @@ class ActiveCallActivity : ComponentActivity() {
                     prompt = p.prompt,
                     callToken = p.token,
                     personaId = p.personaId,
+                    level = p.level,
                     onCallEnded = { finish() }
                 )
             }
@@ -64,10 +64,10 @@ class ActiveCallActivity : ComponentActivity() {
 
     private class CallParams(
         val callId: String, val isIncoming: Boolean, val title: String,
-        val prompt: String, val token: String, val personaId: String?
+        val prompt: String, val token: String, val personaId: String?, val level: String
     )
 
-    private var params by mutableStateOf(CallParams("", false, "", "", "", null))
+    private var params by mutableStateOf(CallParams("", false, "", "", "", null, ""))
 
     /** Null when the intent names no call (keeps the current one on screen). */
     private fun paramsOf(i: Intent?): CallParams? {
@@ -79,7 +79,8 @@ class ActiveCallActivity : ComponentActivity() {
             title = i?.getStringExtra(EXTRA_TITLE) ?: "Chiamata Assistente HA",
             prompt = i?.getStringExtra(EXTRA_PROMPT) ?: "",
             token = i?.getStringExtra(HACallConnectionService.EXTRA_CALL_TOKEN).orEmpty(),
-            personaId = i?.getStringExtra(HACallConnectionService.EXTRA_PERSONA_ID)
+            personaId = i?.getStringExtra(HACallConnectionService.EXTRA_PERSONA_ID),
+            level = i?.getStringExtra(HACallConnectionService.EXTRA_LEVEL).orEmpty()
         )
     }
 

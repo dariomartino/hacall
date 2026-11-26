@@ -16,6 +16,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 
 class BackendException(val code: Int, val detail: String) : Exception("HTTP $code: $detail")
 
@@ -123,7 +124,15 @@ data class RuleDraftDto(
     val summary: String = "",
     val alias: String = "",
     val level: String = "",
-    val yaml: String = ""
+    val yaml: String = "",
+    val actions: List<RuleActionDto> = emptyList()
+)
+
+@Serializable
+data class RuleActionDto(
+    val service: String = "",
+    @SerialName("entity_id") val entityId: String = "",
+    @SerialName("auto_ok") val autoOk: Boolean = false
 )
 
 @Serializable
@@ -145,17 +154,22 @@ class BackendApi(
     private val base = baseUrl.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; encodeDefaults = true }
     private val jsonType = "application/json".toMediaType()
+    // Drafting waits on the LLM (90 s per attempt, 1 retry); create polls HA up to 10 s.
+    private val slowClient by lazy {
+        client.newBuilder().readTimeout(200, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
+    }
 
     // Network failures surface as IOException; BackendException is for HTTP errors.
     private suspend fun execute(
         method: String,
         path: String,
-        body: String? = null
+        body: String? = null,
+        http: OkHttpClient = client
     ): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url((base + path).toHttpUrl())
         deviceKey?.let { builder.header("Authorization", "Bearer $it") }
         builder.method(method, body?.toRequestBody(jsonType))
-        client.newCall(builder.build()).execute().use { resp ->
+        http.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw BackendException(resp.code, errorDetail(text, resp.message))
             text
@@ -210,10 +224,10 @@ class BackendApi(
         json.decodeFromString(execute("GET", "/api/calls/$id"))
 
     suspend fun draftRule(text: String, previousDraftId: String?): RuleDraftDto =
-        json.decodeFromString(execute("POST", "/api/rules/draft", json.encodeToString(DraftReq(text, previousDraftId))))
+        json.decodeFromString(execute("POST", "/api/rules/draft", json.encodeToString(DraftReq(text, previousDraftId)), slowClient))
 
     suspend fun createRule(draftId: String): RuleDto =
-        json.decodeFromString(execute("POST", "/api/rules", json.encodeToString(CreateRuleReq(draftId))))
+        json.decodeFromString(execute("POST", "/api/rules", json.encodeToString(CreateRuleReq(draftId)), slowClient))
 
     suspend fun rules(): List<RuleDto> =
         json.decodeFromString(ListSerializer(RuleDto.serializer()), execute("GET", "/api/rules"))

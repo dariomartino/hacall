@@ -10,6 +10,7 @@ import com.dario.hacall.ui.call.ActiveCallUiEvent
 import com.dario.hacall.ui.call.ActiveCallViewModel
 import com.dario.hacall.ui.call.CallLine
 import com.dario.hacall.ui.call.PersonaView
+import com.dario.hacall.ui.call.priorityBadge
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -231,5 +232,18 @@ class ActiveCallViewModelTest {
         vm.initializeCall("c1", isIncoming = true)
         runCurrent()
         assertThat(vm.uiState.value.finish).isTrue()
+    }
+
+    @Test
+    fun ringingShowsPersonaAndLevel() = runTest {
+        val vm = vm()
+        vm.initializeCall("c1", isIncoming = true, level = "urgente")
+        runCurrent()
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.RINGING)
+        assertThat(vm.uiState.value.personaName).isEqualTo("Maria") // avatar/name loaded while ringing
+        assertThat(vm.uiState.value.priority).isEqualTo("urgente")
+        assertThat(priorityBadge("urgente").first).isEqualTo("URGENTE")
+        assertThat(priorityBadge("info").first).isEqualTo("INFO")
+        assertThat(priorityBadge("").first).isEqualTo("NORMALE")
     }
 }

@@ -41,7 +41,8 @@ data class ActiveCallUiState(
     val callId: String = "",
     val title: String = "Chiamata Assistente HA",
     val prompt: String = "",
-    val priority: String = "medium",
+    /** Request level: urgente | normale | info. */
+    val priority: String = "normale",
     val callState: CallState = CallState.ACTIVE,
     val callDurationSeconds: Int = 0,
     val connected: Boolean = false,
@@ -131,7 +132,8 @@ class ActiveCallViewModel(
         title: String = "",
         prompt: String = "",
         callToken: String = "",
-        personaId: String? = null
+        personaId: String? = null,
+        level: String = ""
     ) {
         val id = if (callId.isNotBlank()) callId else UUID.randomUUID().toString()
         if (initialized && _uiState.value.callId == id) return
@@ -143,6 +145,7 @@ class ActiveCallViewModel(
             callId = id,
             title = title.ifBlank { "Chiamata Domotica HA" },
             prompt = prompt,
+            priority = level.ifBlank { "normale" },
             callState = if (isIncoming) CallState.RINGING else CallState.ACTIVE
         )
         personaJob = viewModelScope.launch {

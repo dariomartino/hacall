@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import com.dario.hacall.audio.AudioVisualizerHelper
 import com.dario.hacall.service.CallState
 import com.dario.hacall.ui.theme.*
@@ -43,6 +44,7 @@ fun ActiveCallScreen(
     prompt: String = "Climatizzatore acceso senza nessuno presente",
     callToken: String = "",
     personaId: String? = null,
+    level: String = "",
     viewModel: ActiveCallViewModel = viewModel(),
     onCallEnded: () -> Unit
 ) {
@@ -50,7 +52,7 @@ fun ActiveCallScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(callId) {
-        viewModel.initializeCall(callId, isIncoming, title, prompt, callToken, personaId)
+        viewModel.initializeCall(callId, isIncoming, title, prompt, callToken, personaId, level)
     }
 
     // Scroll to bottom when new transcription arrives
@@ -82,6 +84,8 @@ fun ActiveCallScreen(
                     title = uiState.title,
                     prompt = uiState.prompt,
                     priority = uiState.priority,
+                    personaName = uiState.personaName,
+                    avatar = uiState.avatar,
                     onAnswer = { viewModel.onEvent(ActiveCallUiEvent.AnswerCall) },
                     onDecline = { viewModel.onEvent(ActiveCallUiEvent.DeclineCall) }
                 )
@@ -111,11 +115,20 @@ fun ActiveCallScreen(
     }
 }
 
+/** Badge label and colour for a request level (urgente | normale | info). */
+fun priorityBadge(level: String): Pair<String, Color> = when (level.lowercase()) {
+    "urgente" -> "URGENTE" to CallRed
+    "info" -> "INFO" to HAPrimary
+    else -> "NORMALE" to AlarmoAmber
+}
+
 @Composable
 fun IncomingCallRingingLayout(
     title: String,
     prompt: String,
     priority: String,
+    personaName: String = "",
+    avatar: android.graphics.Bitmap? = null,
     onAnswer: () -> Unit,
     onDecline: () -> Unit
 ) {
@@ -142,24 +155,14 @@ fun IncomingCallRingingLayout(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(top = 40.dp)
         ) {
-            Surface(
-                color = when (priority.lowercase()) {
-                    "critical" -> CallRed
-                    "high" -> AlarmoAmber
-                    else -> HAPrimary
-                }.copy(alpha = 0.2f),
-                shape = RoundedCornerShape(16.dp)
-            ) {
+            val (badge, badgeColor) = priorityBadge(priority)
+            Surface(color = badgeColor.copy(alpha = 0.2f), shape = RoundedCornerShape(16.dp)) {
                 Text(
-                    text = "CHIAMATA IN ARRIVO • ${priority.uppercase()}",
+                    text = "CHIAMATA IN ARRIVO • $badge",
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = when (priority.lowercase()) {
-                        "critical" -> CallRed
-                        "high" -> AlarmoAmber
-                        else -> HAPrimaryLight
-                    }
+                    color = badgeColor
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -181,27 +184,47 @@ fun IncomingCallRingingLayout(
             }
         }
 
-        // Center Pulsing Avatar
-        Box(
-            modifier = Modifier
-                .size(140.dp)
-                .scale(scale)
-                .clip(CircleShape)
-                .background(HAPrimary.copy(alpha = 0.25f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(96.dp)
-                    .clip(CircleShape)
-                    .background(HAPrimary),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PhoneInTalk,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(48.dp)
+        // Center: the persona photo, large, inside a pulsing ring (phone icon when there is none)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(230.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(210.dp)
+                        .scale(scale)
+                        .clip(CircleShape)
+                        .background(HAPrimary.copy(alpha = 0.25f))
+                )
+                if (avatar != null) {
+                    Image(
+                        bitmap = avatar.asImageBitmap(),
+                        contentDescription = personaName.ifBlank { null },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(180.dp).clip(CircleShape)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .clip(CircleShape)
+                            .background(HAPrimary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhoneInTalk,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(48.dp)
+                        )
+                    }
+                }
+            }
+            if (personaName.isNotBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = personaName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
                 )
             }
         }
@@ -272,9 +295,10 @@ fun ActiveCallLayout(
                 Image(
                     bitmap = it.asImageBitmap(),
                     contentDescription = null,
-                    modifier = Modifier.size(72.dp).clip(CircleShape)
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(140.dp).clip(CircleShape)
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
             if (uiState.personaName.isNotBlank()) {
                 Text(

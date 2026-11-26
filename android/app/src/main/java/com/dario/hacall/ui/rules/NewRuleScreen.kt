@@ -26,6 +26,8 @@ fun NewRuleScreen(
     var text by remember { mutableStateOf("") }
     var showYaml by remember { mutableStateOf(false) }
     LaunchedEffect(state.created) { if (state.created) onCreated() }
+    // After each draft the field holds only the next change, sent with the previous draft id.
+    LaunchedEffect(state.draft?.draftId) { if (state.draft != null) text = "" }
 
     Scaffold(
         topBar = {
@@ -61,7 +63,11 @@ fun NewRuleScreen(
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (state.draft == null) "Genera" else "Modifica") }
 
-            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Sto preparando la regola…",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             state.draft?.let { d ->
@@ -70,6 +76,13 @@ fun NewRuleScreen(
                         Text(d.alias, fontWeight = FontWeight.Bold)
                         AssistChip(onClick = {}, label = { Text(d.level) })
                         Text(d.summary)
+                        if (d.actions.isNotEmpty()) {
+                            Text("Azioni possibili", fontWeight = FontWeight.SemiBold)
+                            d.actions.forEach { a ->
+                                Text("• ${a.service} → ${a.entityId}" + if (a.autoOk) " (eseguibile con Gestisci tu)" else "",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         TextButton(onClick = { showYaml = !showYaml }) { Text(if (showYaml) "Nascondi YAML" else "Mostra YAML") }
                         if (showYaml) Text(d.yaml, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     }

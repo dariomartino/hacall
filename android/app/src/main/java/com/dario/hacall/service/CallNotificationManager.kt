@@ -197,6 +197,7 @@ class CallNotificationManager private constructor(private val context: Context) 
             putExtra(HACallConnectionService.EXTRA_TITLE, call.title)
             putExtra(HACallConnectionService.EXTRA_CALL_TOKEN, call.callToken)
             putExtra(HACallConnectionService.EXTRA_PERSONA_ID, call.personaId)
+            putExtra(HACallConnectionService.EXTRA_LEVEL, call.level)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val fullScreenPendingIntent = PendingIntent.getActivity(
