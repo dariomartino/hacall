@@ -157,3 +157,35 @@ def test_draft_store_ttl_and_eviction():
 def test_gemini_text_llm_uses_v1beta():
     from hacall.rulegen import GeminiTextLLM
     assert GeminiTextLLM("AIza-test")._client._api_client._http_options.api_version == "v1beta"
+
+
+async def test_gemini_text_llm_falls_back_to_lite_when_overloaded():
+    from google.genai import errors
+    from hacall import rulegen
+
+    llm = rulegen.GeminiTextLLM("AIza-test")
+    used = []
+
+    async def call(model, system, user):
+        used.append(model)
+        if model == rulegen.GEMINI_RULES_MODEL:
+            raise errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}})
+        return type("R", (), {"text": '{"ok": 1}'})()
+
+    llm._call = call
+    assert await llm.json("s", "u") == {"ok": 1}
+    assert used == [rulegen.GEMINI_RULES_MODEL, rulegen.GEMINI_FALLBACK_MODEL]
+
+
+async def test_gemini_text_llm_real_client_error_is_not_retried():
+    from google.genai import errors
+    from hacall import rulegen
+
+    llm = rulegen.GeminiTextLLM("AIza-test")
+
+    async def call(model, system, user):
+        raise errors.ClientError(404, {"error": {"code": 404, "message": "nope", "status": "NOT_FOUND"}})
+
+    llm._call = call
+    with pytest.raises(errors.ClientError):
+        await llm.json("s", "u")

@@ -10,7 +10,7 @@ from typing import Protocol
 
 import yaml
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from openai import AsyncOpenAI
 
 from hacall import automations
@@ -20,6 +20,8 @@ from hacall.settings import Settings
 
 log = logging.getLogger(__name__)
 GEMINI_RULES_MODEL = "gemini-flash-latest"
+GEMINI_FALLBACK_MODEL = "gemini-flash-lite-latest"  # fast, rarely overloaded on the free tier
+GEMINI_PRIMARY_TIMEOUT = 25.0
 OPENAI_RULES_MODEL = "gpt-5-mini"
 EVENT = "ha_voice_call_request"
 LLM_TIMEOUT = 90.0
@@ -50,11 +52,25 @@ class GeminiTextLLM:
         self._client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})  # v1 (the SDK default) lacks the Live and -latest models
         self._model = model
 
-    async def json(self, system: str, user: str) -> dict:
-        r = await self._client.aio.models.generate_content(
-            model=self._model, contents=user,
+    async def _call(self, model: str, system: str, user: str):
+        return await self._client.aio.models.generate_content(
+            model=model, contents=user,
             config=types.GenerateContentConfig(system_instruction=system,
                                                response_mime_type="application/json"))
+
+    async def json(self, system: str, user: str) -> dict:
+        if self._model != GEMINI_FALLBACK_MODEL:
+            try:
+                r = await asyncio.wait_for(self._call(self._model, system, user), GEMINI_PRIMARY_TIMEOUT)
+                return _as_dict(r.text)
+            except (TimeoutError, errors.ServerError) as e:  # overloaded (503) or too slow
+                log.warning("rules model %s unavailable (%s), using %s", self._model,
+                            getattr(e, "code", type(e).__name__), GEMINI_FALLBACK_MODEL)
+            except errors.ClientError as e:
+                if e.code != 429:  # quota: try the lighter model; other 4xx are real errors
+                    raise
+                log.warning("rules model %s rate-limited, using %s", self._model, GEMINI_FALLBACK_MODEL)
+        r = await self._call(GEMINI_FALLBACK_MODEL, system, user)
         return _as_dict(r.text)
 
 
