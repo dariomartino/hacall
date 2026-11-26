@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 from hacall.bot import Deps
+from hacall.escalation import Escalation, Timings
 from hacall.ha import HAClient
 from hacall.requests import parse_request
 from hacall.sentinel.detectors import Candidate, SentinelConfig
@@ -12,6 +13,7 @@ from hacall.sentinel.engine import Sentinel
 from hacall.settings import Settings
 from hacall.store import Store
 from tests.fake_ha import TOKEN
+from tests.test_escalation import FakeCalls
 
 WIN, CLIMA = "binary_sensor.f", "climate.c"
 KEY = f"sentinel:window_open_climate:{WIN}"
@@ -83,11 +85,15 @@ async def env(fake_ha, tmp_path):
             await ha.start()
         e = type("Env", (), {})()
         e.fake, e.ha, e.store, e.clock = fake_ha, ha, store, Clock()
-        e.esc, e.triage = esc or FakeEsc(), PassTriage()
         settings = Settings(pairing_code="1", voice_profiles=[{"name": "p", "type": "openai_realtime"}],
                             default_voice_profile="p", ha_url="", ha_token="")
-        e.s = Sentinel(Deps(settings=settings, store=store, ha=ha, pusher=None), e.esc, e.triage,
-                       cfg or SentinelConfig(), now=e.clock, local_now=local_now, interval=interval)
+        deps = Deps(settings=settings, store=store, ha=ha, pusher=None)
+        e.esc, e.triage = esc or FakeEsc(), PassTriage()
+        if callable(e.esc):  # factory for a real Escalation
+            e.esc = e.esc(deps)
+            await e.esc.start()
+        e.s = Sentinel(deps, e.esc, e.triage, cfg or SentinelConfig(), now=e.clock, local_now=local_now,
+                       interval=interval)
         await e.s.start()
         made.append(e)
         return e
@@ -95,6 +101,7 @@ async def env(fake_ha, tmp_path):
     yield make
     for e in made:
         e.s.close()
+        getattr(e.esc, "close", lambda: None)()
     await ha.stop()
     await store.close()
 
@@ -229,11 +236,11 @@ async def test_engine_closes_after_two_evaluations_without_candidate(fake_ha, en
 async def test_open_sentinel_keys_adopted_on_start(fake_ha, env):
     fake_ha.add_state("light.x", "off")
     esc = FakeEsc()
-    esc.open |= {"sentinel:door_open_night:cover.g", "automation.x"}
+    esc.open |= {"sentinel:critical_unavailable:lock.l", "automation.x"}
     e = await env(esc=esc)
     await e.s.evaluate()
     await e.s.evaluate()
-    assert e.esc.resolved == ["sentinel:door_open_night:cover.g"]
+    assert e.esc.resolved == ["sentinel:critical_unavailable:lock.l"]
 
 
 async def test_submit_data_shape_and_clipping(fake_ha, env):
@@ -272,3 +279,78 @@ def test_config_from_settings():
                  sentinel_window_open_min=5, sentinel_disabled_detectors=["low_battery"])
     cfg = SentinelConfig.from_settings(s)
     assert cfg == SentinelConfig(window_open_min=5, disabled_detectors=["low_battery"])
+
+
+async def test_door_open_night_not_engine_closed_when_night_ends(fake_ha, env):
+    fake_ha.add_state("cover.g", "open", {"device_class": "garage"})
+    clock = {"t": datetime(2026, 11, 26, 2, 0)}
+    calls = FakeCalls()
+    e = await env(local_now=lambda: clock["t"],
+                  esc=lambda deps: Escalation(deps, calls, Timings(3600, 3600, 3600), now=lambda: clock["t"]))
+    e.clock.advance(11)
+    await e.s.evaluate()
+    [r] = await e.store.open_requests()
+    assert r.dedupe_key == "sentinel:door_open_night:cover.g"
+    clock["t"] = datetime(2026, 11, 26, 8, 0)  # night over, door still open
+    for _ in range(3):
+        await e.s.evaluate()
+    assert (await e.store.get_request(r.id)).status == "notified"
+    await set_state(e, "cover.g", "closed", {"device_class": "garage"})
+    await wait_for(lambda: e.esc.open_keys() == set())
+    assert (await e.store.get_request(r.id)).status == "resolved"  # via resolved_when
+
+
+async def test_no_evaluation_while_state_cache_refills(fake_ha, env):
+    kitchen(fake_ha)
+    e = await env()
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 1
+    e.ha.ready = False  # as during a reconnect, before get_states completes
+    e.ha._states.pop(WIN)
+    await e.s.evaluate()
+    await e.s.evaluate()
+    assert e.esc.resolved == [] and KEY in e.s._active
+    e.ha.ready = True
+    await e.s.evaluate()
+    await e.s.evaluate()
+    assert e.esc.resolved == [KEY]
+
+
+async def test_candidate_failure_retried_without_aborting_run(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("binary_sensor.fumo", "on", {"device_class": "smoke"})
+    e = await env()
+    orig, fails = e.triage.review, [KEY]
+
+    async def flaky(c, states, negatives):
+        if f"sentinel:{c.detector}:{c.subject}" in fails:
+            fails.clear()
+            raise RuntimeError("llm down")
+        return await orig(c, states, negatives)
+    e.triage.review = flaky
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert [d["dedupe_key"] for d in e.esc.subs] == ["sentinel:safety_alarm:binary_sensor.fumo"]
+    await e.s.evaluate()
+    assert [d["dedupe_key"] for d in e.esc.subs][1:] == [KEY]
+
+
+async def test_low_battery_rearms_only_well_above_threshold(fake_ha, env):
+    fake_ha.add_state("lock.l", "locked")
+    fake_ha.add_state("sensor.b", "9", {"device_class": "battery"})
+    fake_ha.entity_registry = [{"entity_id": "lock.l", "device_id": "d1"}, {"entity_id": "sensor.b", "device_id": "d1"}]
+    e = await env()
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 1 and e.esc.subs[0]["level"] == "info"
+    for v in ("10", "12", "9"):  # flapping around the threshold
+        await set_state(e, "sensor.b", v, {"device_class": "battery"})
+        for _ in range(3):
+            await e.s.evaluate()
+    assert len(e.esc.subs) == 1
+    await set_state(e, "sensor.b", "15", {"device_class": "battery"})
+    await e.s.evaluate()
+    await e.s.evaluate()
+    await set_state(e, "sensor.b", "8", {"device_class": "battery"})
+    await e.s.evaluate()
+    assert len(e.esc.subs) == 2

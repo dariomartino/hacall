@@ -16,6 +16,9 @@ log = logging.getLogger(__name__)
 REGISTRY_REFRESH = 30 * 60
 PREFIX = "sentinel:"
 MISSES_TO_CLOSE = 2
+# quiet because the time window ended, not because the problem went away: only resolved_when closes them
+NO_ENGINE_CLOSE = {"door_open_night"}
+BATTERY_REARM_MARGIN = 5  # percentage points above the threshold before low_battery can fire again
 
 
 class Triage(Protocol):
@@ -107,7 +110,7 @@ class Sentinel:
 
     async def _evaluate(self, count_misses: bool) -> None:
         states = {s["entity_id"]: s for s in self.deps.ha.all_states()}
-        if not states:  # HA not connected yet / cache refilling
+        if not self.deps.ha.ready or not states:  # not connected, or the state cache is refilling
             return
         local, st = self._local_now(), self.deps.settings
         snap = Snapshot(states, dict(self._since), self._now(), local,
@@ -128,21 +131,39 @@ class Sentinel:
                     self._active[key] = 0
                     continue
                 self._active[key] = 0
-                if await self.deps.store.is_suppressed(key) or key in self.esc.open_keys():
-                    continue
-                # shortcut: negative examples arrive with the S3 store query
-                c = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, [])
-                if c is not None:
-                    await self.esc.submit(self._data(c, key), None)
+                try:
+                    if await self.deps.store.is_suppressed(key) or key in self.esc.open_keys():
+                        continue
+                    # shortcut: negative examples arrive with the S3 store query
+                    c = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, [])
+                    if c is not None:
+                        await self.esc.submit(self._data(c, key), None)
+                except Exception:
+                    log.exception("sentinel candidate %s failed, retrying next run", key)
+                    del self._active[key]
         if not count_misses:
             return
         open_keys = self.esc.open_keys()
         for key in [k for k in self._active if k not in seen]:
+            det, _, subject = key[len(PREFIX):].partition(":")
+            if det == "low_battery" and not self._battery_recovered(states.get(subject)):
+                self._active[key] = 0  # hysteresis: 9%/10% flapping must not re-notify
+                continue
             self._active[key] += 1
-            if self._active[key] >= MISSES_TO_CLOSE:
-                del self._active[key]
-                if key in open_keys:
+            if self._active[key] < MISSES_TO_CLOSE:
+                continue
+            del self._active[key]
+            if key in open_keys and det not in NO_ENGINE_CLOSE:
+                try:
                     await self.esc.resolve_key(key)
+                except Exception:
+                    log.exception("sentinel resolve %s failed", key)
+
+    def _battery_recovered(self, st: dict | None) -> bool:
+        try:
+            return float((st or {}).get("state")) >= self.cfg.battery_pct + BATTERY_REARM_MARGIN
+        except (TypeError, ValueError):
+            return False  # unavailable or gone: keep the key armed
 
     @staticmethod
     def _data(c: Candidate, key: str) -> dict:

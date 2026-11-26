@@ -32,6 +32,7 @@ class HAClient:
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 0
         self.connected = False
+        self.ready = False  # connected and the state cache fully loaded
         self._reader: asyncio.Task | None = None
         self._event_listeners: list[tuple[str, Callable[[dict, str | None], Awaitable[None]]]] = []
         self._state_listeners: list[Callable[[str], None]] = []
@@ -160,13 +161,14 @@ class HAClient:
             self._pending.pop(mid, None)
 
     def _mark_disconnected(self):
-        self.connected = False
+        self.connected = self.ready = False
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(HAError("not_connected"))
 
     async def _connect(self) -> None:
         self._next_id = 0  # ids are per connection
+        self.ready = False
         if self._ws:
             await self._ws.close()
             self._ws = None
@@ -190,6 +192,7 @@ class HAClient:
                 states = await self._command({"type": "get_states"})
                 # events that arrived while get_states was in flight are newer than the snapshot
                 self._states = {**{s["entity_id"]: s for s in states}, **self._states}
+                self.ready = True
             for ccb in self._connect_listeners:
                 try:
                     ccb()

@@ -50,10 +50,16 @@ async def test_call_service_success_and_error(client, fake_ha):
 
 
 async def test_reconnects_after_server_drop(client, fake_ha):
+    assert client.ready
+    calls = []
+    client.add_connect_listener(lambda: calls.append(client.ready and client.get_state("light.z")))
     await fake_ha.drop_connections()
     await wait_for(lambda: not client.connected)
+    assert not client.ready
     fake_ha.add_state("light.z", "on")
     await wait_for(lambda: client.connected and client.get_state("light.z"))
+    await wait_for(lambda: calls)
+    assert calls[0]["state"] == "on"  # listener runs once the states are loaded
     await fake_ha.set_state("light.x", "on")
     await wait_for(lambda: client.get_state("light.x")["state"] == "on")
 
