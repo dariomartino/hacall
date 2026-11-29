@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Protocol
 
+from hacall import automations
 from hacall.bot import Deps
 from hacall.escalation import quiet_end
 from hacall.requests import MAX_CONTEXT, MAX_TITLE
@@ -260,18 +261,21 @@ class Sentinel:
         return c
 
     async def _automations(self, entities: list[str]) -> dict[str, list[str]]:
-        """Friendly names of the automations referencing each entity; on error the entity is left out."""
-        out = {}
+        """Friendly names of the automations referencing each entity, the app's own alert rules excluded."""
+        async def related(e: str) -> None:
+            try:
+                r = await self.deps.ha.command({"type": "search/related", "item_type": "entity", "item_id": e})
+                self._related[e] = list((r or {}).get("automation") or [])
+            except Exception as err:
+                log.warning("sentinel search/related %s failed (%s)", e, type(err).__name__)
+                self._related[e] = []  # not retried until the next registry refresh
+        await asyncio.gather(*(related(e) for e in dict.fromkeys(entities) if e not in self._related))
+        get, out = self.deps.ha.get_state, {}
         for e in entities:
-            if e not in self._related:
-                try:
-                    r = await self.deps.ha.command({"type": "search/related", "item_type": "entity", "item_id": e})
-                    self._related[e] = list((r or {}).get("automation") or [])
-                except Exception as err:
-                    log.warning("sentinel search/related %s failed (%s)", e, type(err).__name__)
-                    continue
-            get = self.deps.ha.get_state
-            if names := [((get(a) or {}).get("attributes") or {}).get("friendly_name") or a for a in self._related[e]]:
+            # .get: a refresh during the lookups may have reset the cache
+            rules = [a for a in self._related.get(e, [])
+                     if automations.LABEL not in getattr(self._registry.get(a), "labels", [])]
+            if names := [((get(a) or {}).get("attributes") or {}).get("friendly_name") or a for a in rules]:
                 out[e] = names
         return out
 

@@ -186,3 +186,44 @@ async def test_related_error_does_not_break_triage(fake_ha, env):
     [(system, user)] = llm.calls
     assert "Automazioni che gestiscono" not in user
     assert e.esc.subs[0]["context"].endswith("] ok")
+
+
+async def test_related_error_cached_until_refresh(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.fail_type = "search/related"
+    e = await env()
+    assert await e.s._automations(["binary_sensor.f", "climate.c"]) == {}
+    assert await e.s._automations(["binary_sensor.f", "climate.c"]) == {}
+    assert len(fake_ha.related_calls) == 1  # the failed one is not retried on every triage
+    await e.s._refresh()
+    await e.s._automations(["binary_sensor.f", "climate.c"])
+    assert len(fake_ha.related_calls) == 3
+
+
+async def test_related_lookups_run_concurrently(fake_ha, env, monkeypatch):
+    kitchen(fake_ha)
+    e = await env()
+    live = peak = 0
+
+    async def command(msg):
+        nonlocal live, peak
+        live += 1
+        peak = max(peak, live)
+        await asyncio.sleep(0.02)
+        live -= 1
+        return {}
+    monkeypatch.setattr(e.ha, "command", command)
+    await e.s._automations(["binary_sensor.f", "climate.c"])
+    assert peak == 2
+
+
+async def test_own_rules_not_shown_as_managers(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("automation.eco", "on", {"friendly_name": "Termostati eco fuori casa"})
+    fake_ha.add_state("automation.regola", "on", {"friendly_name": "Avvisami se il clima è acceso"})
+    fake_ha.labels = [{"label_id": "ha_voice_call", "name": "ha_voice_call"}]
+    fake_ha.entity_registry.append({"entity_id": "automation.regola", "labels": ["ha_voice_call"]})
+    fake_ha.related = {"climate.c": {"automation": ["automation.eco", "automation.regola"]},
+                       "binary_sensor.f": {"automation": ["automation.regola"]}}
+    e = await env()
+    assert await e.s._automations(["binary_sensor.f", "climate.c"]) == {"climate.c": ["Termostati eco fuori casa"]}
