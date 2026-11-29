@@ -40,6 +40,7 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
 
 ## Status (2026-11-26)
 - Phases 1–5 are done, released and live (add-on 0.6.0, `main` = `master`). Phase 5 Sentinel passed the live safety-alarm test, including re-alerting after off→on.
+- 0.6.1 (Sentinel smarter: triage timeout fix, ignore label + app screen, triage sees automations, call AI acts only on explicit request) is ready on branch `sentinel-smarter`; after release it's live.
 - Still to test live: rule creation from the app (Phase 4), Sentinel "Non segnalare più", window-open-with-climate, away and door-at-night detectors.
 - Phase 6 (optional, last in the spec §9): WebRTC/UDP vs WebSocket latency test on 4G. ON HOLD since 2026-11-26; Dario may restart it the week of 2026-11-30. Don't start it unasked; when asked, write its plan in `docs/superpowers/plans/` first.
 - Open follow-ups and accepted rulings: `docs/superpowers/plans/followups.md`.
