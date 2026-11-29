@@ -3,7 +3,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Callable
 
-from hacall.sentinel.registry import EntityInfo
+from hacall.sentinel.registry import IGNORE_LABEL, EntityInfo
 
 AWAY_MIN = 10
 SAFETY_CLASSES = {"moisture", "smoke", "gas", "carbon_monoxide", "safety"}
@@ -84,8 +84,10 @@ def _lasted(s: Snapshot, eid: str, minutes: float) -> bool:
     return s.now - s.since.get(eid, s.now) > minutes * 60
 
 
-def _entities(s: Snapshot, domain: str, classes: set[str] | None = None) -> list[str]:
-    return [eid for eid in s.states if _domain(eid) == domain and (classes is None or _dc(s, eid) in classes)]
+def _entities(s: Snapshot, domain: str, classes: set[str] | None = None, ignored: bool = False) -> list[str]:
+    """ignored=False drops entities carrying the ignore label, as subjects and as items."""
+    return [eid for eid in s.states if _domain(eid) == domain and (classes is None or _dc(s, eid) in classes)
+            and (ignored or IGNORE_LABEL not in _info(s, eid).labels)]
 
 
 def _where(s: Snapshot, eid: str) -> str:
@@ -204,6 +206,15 @@ def low_battery(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
                              f"{_name(s, e)} {_where(s, e)} ha la batteria al {pct:g}%: va cambiata presto.",
                              [e], {}))
     return out
+
+
+def watched(states: dict[str, dict], registry: dict[str, EntityInfo]) -> list[str]:
+    """Every entity a detector can look at, ignored ones included (the app's ignore list)."""
+    s = Snapshot(states, {}, 0.0, datetime.min, False, registry)
+    return [*_entities(s, "binary_sensor", {"window", "door", "garage_door"} | SAFETY_CLASSES, True),
+            *(e for d in ("climate", "light", "switch", "siren", *sorted(CRITICAL_DOMAINS))
+              for e in _entities(s, d, None, True)),
+            *_entities(s, "cover", {"garage", "gate"}, True)]
 
 
 DETECTORS: dict[str, Callable[[Snapshot, SentinelConfig], list[Candidate]]] = {

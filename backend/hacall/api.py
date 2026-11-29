@@ -18,8 +18,9 @@ from hacall.bot import Deps
 from hacall.calls import NO_ANSWER_TIMEOUT, CallService
 from hacall.escalation import Escalation, Timings
 from hacall.ha import HAAuthError, HAError
-from hacall.sentinel.detectors import SentinelConfig
+from hacall.sentinel.detectors import SentinelConfig, watched
 from hacall.sentinel.engine import Sentinel
+from hacall.sentinel.registry import IGNORE_LABEL, load_registry, set_ignored
 from hacall.sentinel.triage import Triage
 from hacall.rulegen import DraftStore, RuleError, build_text_llm, generate_draft
 from hacall.settings import profile_problems
@@ -76,6 +77,10 @@ class CreateRuleBody(BaseModel):
 
 class EnabledBody(BaseModel):
     enabled: bool
+
+
+class IgnoreBody(BaseModel):
+    ignored: bool
 
 
 class _BodyLimit:
@@ -310,6 +315,20 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
     @app.delete("/api/rules/{rule_id}", status_code=204)
     async def delete_rule(rule_id: str, dev: Dev, request: Request):
         await _ha(automations.delete_rule(request.app.state.deps.ha, rule_id))
+
+    @app.get("/api/sentinel/entities")
+    async def sentinel_entities(dev: Dev, request: Request):
+        ha = request.app.state.deps.ha
+        reg = await _ha(load_registry(ha))
+        infos = [reg[e] for e in watched({s["entity_id"]: s for s in ha.all_states()}, reg)]
+        infos.sort(key=lambda i: (i.area is None, i.area or "", i.name.lower()))
+        return [{"entity_id": i.entity_id, "name": i.name, "area": i.area, "domain": i.entity_id.split(".", 1)[0],
+                 "device_class": i.device_class, "ignored": IGNORE_LABEL in i.labels} for i in infos]
+
+    @app.put("/api/sentinel/entities/{entity_id}/ignore", status_code=204)
+    async def sentinel_ignore(entity_id: str, body: IgnoreBody, dev: Dev, request: Request):
+        st = request.app.state
+        await _ha(set_ignored(st.deps.ha, entity_id, body.ignored, st.sentinel._registry if st.sentinel else {}))
 
     @app.websocket("/ws/call/{call_id}")
     async def call_ws(websocket: WebSocket, call_id: str, token: str = ""):

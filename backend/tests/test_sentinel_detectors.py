@@ -2,7 +2,7 @@ from datetime import datetime
 
 from hacall.ha import HAClient
 from hacall.sentinel import detectors as d
-from hacall.sentinel.registry import EntityInfo, load_registry
+from hacall.sentinel.registry import IGNORE_LABEL, EntityInfo, load_registry
 from tests.fake_ha import TOKEN
 
 NOW = 100_000.0
@@ -161,3 +161,46 @@ async def test_registry_area_from_device(fake_ha):
     assert reg["binary_sensor.f"] == EntityInfo("binary_sensor.f", "Finestra", "Cucina", "d1", "window")
     assert reg["sensor.b"] == EntityInfo("sensor.b", "Batteria", "Salotto", "d1", "battery")
     assert reg["light.z"] == EntityInfo("light.z", "light.z", None, None, None)
+
+
+def _ignore(s, *eids):
+    for e in eids:
+        s.registry[e].labels = [IGNORE_LABEL]
+    return s
+
+
+def test_ignored_entities_skipped_as_subject_and_item():
+    ents = {"binary_sensor.porta_lavastoviglie": ("on", 20, "Cucina", None, "door"),
+            "climate.cucina": ("heat", 60, "Cucina", None, None)}
+    assert d.window_open_climate(_ignore(snap(ents), "binary_sensor.porta_lavastoviglie"), CFG) == []
+    assert d.window_open_climate(_ignore(snap(ents), "climate.cucina"), CFG) == []
+    away = {"person.dario": ("not_home", 30, None, None, None),
+            "light.salotto": ("on", 30, "Salotto", None, None),
+            "light.bagno": ("on", 30, "Bagno", None, None)}
+    [c] = d.away_left_on(_ignore(snap(away), "light.bagno"), CFG)
+    assert c.entities == ["light.salotto"] and "Bagno" not in c.context
+    assert d.away_left_on(_ignore(snap(away), "light.bagno", "light.salotto"), CFG) == []
+
+
+def test_watched_entities_include_ignored():
+    s = _ignore(snap({"binary_sensor.porta": ("off", 1, None, None, "door"),
+                      "binary_sensor.fumo": ("off", 1, None, None, "smoke"),
+                      "binary_sensor.moto": ("off", 1, None, None, "motion"),
+                      "light.a": ("off", 1, None, None, None),
+                      "cover.tenda": ("open", 1, None, None, "curtain"),
+                      "lock.ingresso": ("locked", 1, None, None, None),
+                      "sensor.t": ("20", 1, None, None, "temperature")}), "light.a")
+    assert sorted(d.watched(s.states, s.registry)) == ["binary_sensor.fumo", "binary_sensor.porta", "light.a", "lock.ingresso"]
+
+
+async def test_registry_keeps_label_names(fake_ha):
+    fake_ha.add_state("light.a", "off")
+    fake_ha.labels = [{"label_id": "sentinel_ignora", "name": IGNORE_LABEL}, {"label_id": "x", "name": "Mia"}]
+    fake_ha.entity_registry = [{"entity_id": "light.a", "labels": ["x", "sentinel_ignora"]}]
+    c = HAClient(fake_ha.url, TOKEN)
+    await c.start()
+    try:
+        reg = await load_registry(c)
+    finally:
+        await c.stop()
+    assert reg["light.a"].labels == ["Mia", IGNORE_LABEL]

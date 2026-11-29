@@ -20,11 +20,11 @@ class Rule:
     last_triggered: str | None
 
 
-async def ensure_label(ha: HAClient) -> str:
+async def ensure_label(ha: HAClient, name: str = LABEL) -> str:
     for lab in await ha.command({"type": "config/label_registry/list"}):
-        if lab["name"] == LABEL:
+        if lab["name"] == name:
             return lab["label_id"]
-    return (await ha.command({"type": "config/label_registry/create", "name": LABEL}))["label_id"]
+    return (await ha.command({"type": "config/label_registry/create", "name": name}))["label_id"]
 
 
 async def _entry(ha: HAClient, rule_id: str) -> dict | None:

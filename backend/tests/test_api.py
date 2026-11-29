@@ -669,3 +669,41 @@ def test_create_502_leaves_no_automation_and_keeps_draft(env, monkeypatch):
     assert env.ha.automation_configs == {}
     r = c.post("/api/rules", json={"draft_id": did}, headers=h)
     assert r.status_code == 201 and list(env.ha.automation_configs) == [r.json()["id"]]
+
+
+# ---- sentinel entities API ----
+
+def test_sentinel_entities_list_and_ignore(env):
+    fake = env.ha
+    fake.add_state("binary_sensor.lavastoviglie_porta", "off", {"friendly_name": "Porta lavastoviglie",
+                                                                "device_class": "door"})
+    fake.add_state("light.salotto", "on", {"friendly_name": "Luce salotto"})
+    fake.add_state("light.ingresso", "on", {"friendly_name": "Luce ingresso"})
+    fake.add_state("sensor.temp", "20", {"device_class": "temperature"})
+    fake.areas = [{"area_id": "cucina", "name": "Cucina"}, {"area_id": "salotto", "name": "Salotto"}]
+    fake.labels = [{"label_id": "mia", "name": "Mia"}]
+    fake.entity_registry = [
+        {"entity_id": "binary_sensor.lavastoviglie_porta", "area_id": "cucina", "labels": ["mia"]},
+        {"entity_id": "light.salotto", "area_id": "salotto", "labels": []}]
+    with client(env) as c:
+        h = pair(c)
+        url = "/api/sentinel/entities/binary_sensor.lavastoviglie_porta/ignore"
+        assert c.put(url, json={"ignored": True}, headers=h).status_code == 204
+        lid = next(lab["label_id"] for lab in fake.labels if lab["name"] == "Sentinel: ignora")
+        assert fake.entity_registry[0]["labels"] == ["mia", lid]
+        # the cache sees it at once, before any registry refresh
+        assert "Sentinel: ignora" in c.app.state.sentinel._registry["binary_sensor.lavastoviglie_porta"].labels
+        assert c.get("/api/sentinel/entities", headers=h).json() == [
+            {"entity_id": "binary_sensor.lavastoviglie_porta", "name": "Porta lavastoviglie", "area": "Cucina",
+             "domain": "binary_sensor", "device_class": "door", "ignored": True},
+            {"entity_id": "light.salotto", "name": "Luce salotto", "area": "Salotto",
+             "domain": "light", "device_class": None, "ignored": False},
+            {"entity_id": "light.ingresso", "name": "Luce ingresso", "area": None,
+             "domain": "light", "device_class": None, "ignored": False}]
+        assert c.put(url, json={"ignored": False}, headers=h).status_code == 204
+        assert fake.entity_registry[0]["labels"] == ["mia"]
+        assert "Sentinel: ignora" not in c.app.state.sentinel._registry["binary_sensor.lavastoviglie_porta"].labels
+        assert c.put("/api/sentinel/entities/light.nope/ignore", json={"ignored": True},
+                     headers=h).status_code == 404
+        assert c.put("/api/sentinel/entities/light.ingresso/ignore", json={"ignored": True},
+                     headers=h).status_code == 404  # no registry entry: HA cannot label it
