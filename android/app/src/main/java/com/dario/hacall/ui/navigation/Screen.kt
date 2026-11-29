@@ -61,6 +61,8 @@ sealed class Screen(
 
     object Personas : Screen(route = "personas", title = "Persone")
 
+    object SentinelEntities : Screen(route = "sentinel_entities", title = "Entità ignorate")
+
     object PersonaEdit : Screen(route = "persona_edit?personaId={personaId}", title = "Persona") {
         fun createRoute(id: String?) = if (id.isNullOrEmpty()) "persona_edit" else "persona_edit?personaId=$id"
     }
