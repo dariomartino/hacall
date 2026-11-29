@@ -146,3 +146,14 @@ async def test_store_count_and_recent(tmp_path):
 async def test_zero_per_hour_disables_triage():
     llm = FakeLLM({"confirm": False, "level": "info", "context": "x"})
     assert await Triage(llm, 0).review(cand(), {}, []) == cand()  # documented: 0 = everything passes
+
+
+async def test_triage_waits_for_primary_timeout_plus_fallback(monkeypatch):
+    from hacall import rulegen
+    from hacall.sentinel import triage
+    scale = 0.002  # same ratios as production, milliseconds instead of seconds
+    monkeypatch.setattr(triage, "TIMEOUT", triage.TIMEOUT * scale)
+    # primary model times out, the fallback answers 5 s later
+    llm = FakeLLM({"confirm": False, "level": "info", "context": "x"},
+                  delay=(rulegen.GEMINI_PRIMARY_TIMEOUT + 5) * scale)
+    assert await Triage(llm, 20).review(cand(), {}, []) is None  # triaged, not failed open

@@ -124,7 +124,7 @@ class Sentinel:
     async def _run(self, count_misses: bool) -> None:
         async with self._lock:
             pending = await self._evaluate(count_misses)
-        # triage (LLM, up to 20 s each) runs outside the lock: it never delays a safety alarm
+        # triage (LLM, up to triage.TIMEOUT each) runs outside the lock: it never delays a safety alarm
         async with self._triage_lock:
             for key, c, states in pending:
                 await self._review(key, c, states)

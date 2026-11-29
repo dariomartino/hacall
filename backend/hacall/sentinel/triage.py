@@ -9,11 +9,11 @@ from dataclasses import replace
 from datetime import datetime
 
 from hacall.requests import LEVEL_RANK
-from hacall.rulegen import TextLLM
+from hacall.rulegen import GEMINI_PRIMARY_TIMEOUT, TextLLM
 from hacall.sentinel.detectors import LABELS, Candidate
 
 log = logging.getLogger(__name__)
-TIMEOUT = 20.0
+TIMEOUT = GEMINI_PRIMARY_TIMEOUT + 20  # a slow primary model times out, then the fallback model needs its turn
 MAX_CONTEXT = 500
 HOUR = 3600
 SYSTEM = """Sei il filtro della Sentinella di una casa con Home Assistant.
