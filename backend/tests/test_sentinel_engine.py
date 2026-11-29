@@ -526,3 +526,30 @@ async def test_first_evaluation_runs_at_start(fake_ha, env):
     fake_ha.add_state("binary_sensor.fumo", "on", {"device_class": "smoke"})
     e = await env()
     await wait_for(lambda: e.esc.subs)
+
+
+async def test_ignore_during_registry_refresh_survives(fake_ha, env, monkeypatch):
+    from hacall.sentinel import engine
+    from hacall.sentinel.registry import IGNORE_LABEL
+    kitchen(fake_ha)
+    e = await env()
+    real, loaded, gate = engine.load_registry, asyncio.Event(), asyncio.Event()
+
+    async def slow(ha):
+        reg = await real(ha)  # read before the PUT
+        loaded.set()
+        await gate.wait()
+        return reg
+    monkeypatch.setattr(engine, "load_registry", slow)
+    refresh = asyncio.create_task(e.s._refresh())
+    await loaded.wait()
+    await e.s.set_ignored(WIN, True)
+    gate.set()
+    await refresh
+    assert IGNORE_LABEL in e.s._registry[WIN].labels
+    e.clock.advance(16)
+    await e.s.evaluate()
+    assert e.esc.subs == []
+    monkeypatch.setattr(engine, "load_registry", real)
+    await e.s._refresh()  # HA now agrees: the override is dropped
+    assert IGNORE_LABEL in e.s._registry[WIN].labels and e.s._overrides == {}

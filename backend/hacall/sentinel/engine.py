@@ -11,7 +11,7 @@ from hacall.bot import Deps
 from hacall.escalation import quiet_end
 from hacall.requests import MAX_CONTEXT, MAX_TITLE
 from hacall.sentinel.detectors import DETECTORS, LABELS, Candidate, SentinelConfig, Snapshot
-from hacall.sentinel.registry import load_registry
+from hacall.sentinel.registry import IGNORE_LABEL, label_ignored, load_registry, set_ignored
 
 log = logging.getLogger(__name__)
 REGISTRY_REFRESH = 30 * 60
@@ -48,6 +48,9 @@ class Sentinel:
         self.deps, self.esc, self.triage, self.cfg = deps, escalation, triage, cfg
         self._now, self._local_now, self._interval = now, local_now, interval
         self._registry = {}
+        # ignore label set from the app -> re-applied after each refresh until HA's registry agrees:
+        # a refresh in flight during the PUT would otherwise bring back the old labels
+        self._overrides: dict[str, bool] = {}
         self._related: dict[str, list[str]] = {}  # entity -> automations referencing it, until the next refresh
         self._since: dict[str, float] = {}
         self._state: dict[str, str] = {}  # last seen state, to tell state changes from attribute-only ones
@@ -154,12 +157,25 @@ class Sentinel:
                 self._state[eid] = s.get("state")
                 self._since[eid] = min(_ts(s.get("last_changed")) or now, now)
 
+    async def set_ignored(self, entity_id: str, ignored: bool) -> None:
+        """Adds or removes the ignore label in HA and in the cache. KeyError: no entity registry entry."""
+        await set_ignored(self.deps.ha, entity_id, ignored, self._registry)
+        self._overrides[entity_id] = ignored
+        if info := self._registry.get(entity_id):  # a refresh may have replaced the cache meanwhile
+            label_ignored(info, ignored)
+
     async def _refresh(self) -> None:
         try:
-            self._registry = await load_registry(self.deps.ha)
-            self._related = {}
+            reg = await load_registry(self.deps.ha)
         except Exception:
             log.exception("sentinel registry refresh failed, keeping the previous one")
+            return
+        for eid, ignored in list(self._overrides.items()):
+            if (info := reg.get(eid)) is None or (IGNORE_LABEL in info.labels) == ignored:
+                del self._overrides[eid]
+            else:
+                label_ignored(info, ignored)
+        self._registry, self._related = reg, {}
 
     async def _evaluate(self, count_misses: bool) -> list[tuple[str, Candidate, dict]]:
         """Submits safety and info candidates at once; returns the others, to be triaged."""

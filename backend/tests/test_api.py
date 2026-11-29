@@ -697,9 +697,7 @@ def test_sentinel_entities_list_and_ignore(env):
             {"entity_id": "binary_sensor.lavastoviglie_porta", "name": "Porta lavastoviglie", "area": "Cucina",
              "domain": "binary_sensor", "device_class": "door", "ignored": True},
             {"entity_id": "light.salotto", "name": "Luce salotto", "area": "Salotto",
-             "domain": "light", "device_class": None, "ignored": False},
-            {"entity_id": "light.ingresso", "name": "Luce ingresso", "area": None,
-             "domain": "light", "device_class": None, "ignored": False}]
+             "domain": "light", "device_class": None, "ignored": False}]  # light.ingresso: no registry entry
         assert c.put(url, json={"ignored": False}, headers=h).status_code == 204
         assert fake.entity_registry[0]["labels"] == ["mia"]
         assert "Sentinel: ignora" not in c.app.state.sentinel._registry["binary_sensor.lavastoviglie_porta"].labels

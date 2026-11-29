@@ -320,7 +320,8 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
     async def sentinel_entities(dev: Dev, request: Request):
         ha = request.app.state.deps.ha
         reg = await _ha(load_registry(ha))
-        infos = [reg[e] for e in watched({s["entity_id"]: s for s in ha.all_states()}, reg)]
+        infos = [reg[e] for e in watched({s["entity_id"]: s for s in ha.all_states()}, reg)
+                 if reg[e].registered]  # the PUT cannot label the others
         infos.sort(key=lambda i: (i.area is None, i.area or "", i.name.lower()))
         return [{"entity_id": i.entity_id, "name": i.name, "area": i.area, "domain": i.entity_id.split(".", 1)[0],
                  "device_class": i.device_class, "ignored": IGNORE_LABEL in i.labels} for i in infos]
@@ -328,7 +329,8 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
     @app.put("/api/sentinel/entities/{entity_id}/ignore", status_code=204)
     async def sentinel_ignore(entity_id: str, body: IgnoreBody, dev: Dev, request: Request):
         st = request.app.state
-        await _ha(set_ignored(st.deps.ha, entity_id, body.ignored, st.sentinel._registry if st.sentinel else {}))
+        await _ha(st.sentinel.set_ignored(entity_id, body.ignored) if st.sentinel
+                  else set_ignored(st.deps.ha, entity_id, body.ignored, {}))
 
     @app.websocket("/ws/call/{call_id}")
     async def call_ws(websocket: WebSocket, call_id: str, token: str = ""):

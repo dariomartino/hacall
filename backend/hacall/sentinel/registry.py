@@ -15,6 +15,7 @@ class EntityInfo:
     device_id: str | None
     device_class: str | None
     labels: list[str] = field(default_factory=list)  # label names
+    registered: bool = True  # has an entity registry entry (only those can be labeled)
 
 
 async def load_registry(ha: HAClient) -> dict[str, EntityInfo]:
@@ -31,7 +32,7 @@ async def load_registry(ha: HAClient) -> dict[str, EntityInfo]:
             eid, attrs.get("friendly_name") or e.get("name") or e.get("original_name") or eid,
             areas.get(e.get("area_id") or devs.get(e.get("device_id"))), e.get("device_id"),
             attrs.get("device_class") or e.get("device_class") or e.get("original_device_class"),
-            [labels.get(lab, lab) for lab in e.get("labels") or []])
+            [labels.get(lab, lab) for lab in e.get("labels") or []], eid in ents)
     return out
 
 
@@ -46,4 +47,8 @@ async def set_ignored(ha: HAClient, entity_id: str, ignored: bool, cache: dict[s
     labels = [lab for lab in entry.get("labels") or [] if lab != lid] + ([lid] if ignored else [])
     await ha.command({"type": "config/entity_registry/update", "entity_id": entity_id, "labels": labels})
     if info := cache.get(entity_id):
-        info.labels = [lab for lab in info.labels if lab != IGNORE_LABEL] + ([IGNORE_LABEL] if ignored else [])
+        label_ignored(info, ignored)
+
+
+def label_ignored(info: EntityInfo, ignored: bool) -> None:
+    info.labels = [lab for lab in info.labels if lab != IGNORE_LABEL] + ([IGNORE_LABEL] if ignored else [])
