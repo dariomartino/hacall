@@ -182,15 +182,37 @@ def test_ignored_entities_skipped_as_subject_and_item():
     assert d.away_left_on(_ignore(snap(away), "light.bagno", "light.salotto"), CFG) == []
 
 
-def test_watched_entities_include_ignored():
+def test_watched_entities_include_ignored_but_not_safety_only():
     s = _ignore(snap({"binary_sensor.porta": ("off", 1, None, None, "door"),
                       "binary_sensor.fumo": ("off", 1, None, None, "smoke"),
                       "binary_sensor.moto": ("off", 1, None, None, "motion"),
                       "light.a": ("off", 1, None, None, None),
                       "cover.tenda": ("open", 1, None, None, "curtain"),
                       "lock.ingresso": ("locked", 1, None, None, None),
+                      "siren.s": ("off", 1, None, None, None),
+                      "switch.forno": ("off", 1, None, "d1", None),
+                      "sensor.forno_w": ("0", 1, None, "d1", "power"),
+                      "switch.presa": ("off", 1, None, "d2", None),
                       "sensor.t": ("20", 1, None, None, "temperature")}), "light.a")
-    assert sorted(d.watched(s.states, s.registry)) == ["binary_sensor.fumo", "binary_sensor.porta", "light.a", "lock.ingresso"]
+    # safety sensors and critical devices are never muted by the label, so the app does not list them
+    assert sorted(d.watched(s.states, s.registry)) == ["binary_sensor.porta", "light.a", "switch.forno"]
+
+
+def test_ignore_label_never_mutes_safety():
+    s = _ignore(snap({"binary_sensor.fumo": ("on", 0, None, None, "smoke"),
+                      "lock.ingresso": ("unavailable", 40, None, "dl", None),
+                      "sensor.lock_batt": ("5", 1, None, "dl", "battery")}),
+                "binary_sensor.fumo", "lock.ingresso")
+    assert [c.subject for c in d.safety_alarm(s, CFG)] == ["binary_sensor.fumo"]
+    assert [c.subject for c in d.critical_unavailable(s, CFG)] == ["lock.ingresso"]
+    assert [c.subject for c in d.low_battery(s, CFG)] == ["sensor.lock_batt"]
+
+
+def test_ignored_person_still_counts_as_home():
+    s = _ignore(snap({"person.dario": ("not_home", 30, None, None, None),
+                      "person.ospite": ("home", 30, None, None, None),
+                      "light.salotto": ("on", 30, "Salotto", None, None)}), "person.ospite")
+    assert d.away_left_on(s, CFG) == []
 
 
 async def test_registry_keeps_label_names(fake_ha):

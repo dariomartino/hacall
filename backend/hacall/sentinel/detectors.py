@@ -123,7 +123,7 @@ def window_open_climate(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
 
 
 def away_left_on(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
-    persons = _entities(s, "person")
+    persons = _entities(s, "person", ignored=True)  # presence is evidence, not something to report
     if not persons or any(_state(s, p) in NOT_AWAY for p in persons):
         return []
     if not all(_lasted(s, p, AWAY_MIN) for p in persons):
@@ -157,10 +157,11 @@ _SAFETY_WHAT = {"moisture": "Perdita d'acqua", "smoke": "Fumo rilevato", "gas": 
 
 
 def safety_alarm(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
-    hits = [(e, _SAFETY_WHAT[_dc(s, e)], "off") for e in _entities(s, "binary_sensor", SAFETY_CLASSES)
+    # ignored=True: the ignore label never mutes safety ("Non segnalare più" covers a single false alarm)
+    hits = [(e, _SAFETY_WHAT[_dc(s, e)], "off") for e in _entities(s, "binary_sensor", SAFETY_CLASSES, True)
             if _state(s, e) == "on"]
-    hits += [(e, "Sirena attiva", "off") for e in _entities(s, "siren") if _state(s, e) == "on"]
-    hits += [(e, "Allarme scattato", "disarmed") for e in _entities(s, "alarm_control_panel")
+    hits += [(e, "Sirena attiva", "off") for e in _entities(s, "siren", None, True) if _state(s, e) == "on"]
+    hits += [(e, "Allarme scattato", "disarmed") for e in _entities(s, "alarm_control_panel", None, True)
              if _state(s, e) == "triggered"]
     return [_cand("safety_alarm", "urgente", e, f"{what} {_where(s, e)}",
                   f"{what}: {_name(s, e)} {_where(s, e)} è nello stato '{_state(s, e)}'.", [e], {e: ok})
@@ -182,7 +183,9 @@ _NORMAL = {"binary_sensor": "off", "lock": "locked", "valve": "closed", "alarm_c
 
 
 def _critical(s: Snapshot) -> list[str]:
-    return [e for d in CRITICAL_DOMAINS for e in _entities(s, d)] + _entities(s, "binary_sensor", CRITICAL_CLASSES)
+    # ignored=True: like safety_alarm, the ignore label never mutes critical devices
+    return ([e for d in CRITICAL_DOMAINS for e in _entities(s, d, None, True)]
+            + _entities(s, "binary_sensor", CRITICAL_CLASSES, True))
 
 
 def critical_unavailable(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
@@ -209,11 +212,13 @@ def low_battery(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
 
 
 def watched(states: dict[str, dict], registry: dict[str, EntityInfo]) -> list[str]:
-    """Every entity a detector can look at, ignored ones included (the app's ignore list)."""
+    """Entities the ignore label can mute, ignored ones included (the app's ignore list): those of
+    window_open_climate, away_left_on and door_open_night. Safety and critical ones are never muted."""
     s = Snapshot(states, {}, 0.0, datetime.min, False, registry)
-    return [*_entities(s, "binary_sensor", {"window", "door", "garage_door"} | SAFETY_CLASSES, True),
-            *(e for d in ("climate", "light", "switch", "siren", *sorted(CRITICAL_DOMAINS))
-              for e in _entities(s, d, None, True)),
+    power_devs = {_info(s, e).device_id for e in _entities(s, "sensor", {"power"}, True)} - {None}
+    return [*_entities(s, "binary_sensor", {"window", "door", "garage_door"}, True),
+            *(e for d in ("climate", "light") for e in _entities(s, d, None, True)),
+            *(e for e in _entities(s, "switch", None, True) if _info(s, e).device_id in power_devs),
             *_entities(s, "cover", {"garage", "gate"}, True)]
 
 
