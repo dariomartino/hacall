@@ -160,7 +160,7 @@ async def test_registry_area_from_device(fake_ha):
         await c.stop()
     assert reg["binary_sensor.f"] == EntityInfo("binary_sensor.f", "Finestra", "Cucina", "d1", "window")
     assert reg["sensor.b"] == EntityInfo("sensor.b", "Batteria", "Salotto", "d1", "battery")
-    assert reg["light.z"] == EntityInfo("light.z", "light.z", None, None, None)
+    assert reg["light.z"] == EntityInfo("light.z", "light.z", None, None, None, registered=False)
 
 
 def _ignore(s, *eids):
