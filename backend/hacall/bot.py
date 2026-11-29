@@ -111,6 +111,8 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
         "Istruzioni:",
         "- Parla per prima: saluta e spiega subito il motivo della chiamata.",
         "- Parla in italiano, con frasi brevi e naturali.",
+        "- Esegui un'azione solo quando Dario te la chiede esplicitamente. Se chiede solo informazioni, "
+        "rispondi senza fare nulla. Puoi proporre un'azione, ma poi aspetta il suo sì.",
         "- Per le azioni critiche chiedi una conferma esplicita e aspetta la risposta di Dario.",
         "- Per chiedere conferma chiedi solo \"Confermi?\": non suggerire mai la parola da dire "
         "(mai \"dimmi sì\" o simili).",

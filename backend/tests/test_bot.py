@@ -300,6 +300,12 @@ def test_system_prompt_without_persona_reads_well():
     assert prompt.startswith("Sei l'assistente vocale di Home Assistant.")
 
 
+def test_system_prompt_acts_only_on_explicit_request():
+    prompt = build_system_prompt(None, "Casa vuota", "", [], datetime(2026, 11, 24, 18, 30))
+    assert ("- Esegui un'azione solo quando Dario te la chiede esplicitamente. Se chiede solo informazioni, "
+            "rispondi senza fare nulla. Puoi proporre un'azione, ma poi aspetta il suo sì.") in prompt
+
+
 def test_setup_failure_after_factory_hangs_up():
     bad = CallScope(entities=[], allowed_actions=[AllowedAction("lock.unlock", "lock.porta", {"area_id": "x"})])
     msgs, reason, _, _ = run(scope=bad)
