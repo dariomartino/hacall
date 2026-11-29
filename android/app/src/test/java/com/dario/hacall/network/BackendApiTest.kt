@@ -139,6 +139,21 @@ class BackendApiTest {
     }
 
     @Test
+    fun sentinelEntitiesParsedAndIgnoreSendsBody() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """[{"entity_id":"binary_sensor.a","name":"A","area":null,"domain":"binary_sensor","device_class":null,"ignored":true}]"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+        val list = api().sentinelEntities()
+        assertThat(list).containsExactly(SentinelEntityDto("binary_sensor.a", "A", null, "binary_sensor", null, true))
+        api().setSentinelIgnored("binary_sensor.a", false)
+        assertThat(server.takeRequest().path).isEqualTo("/api/sentinel/entities")
+        val put = server.takeRequest()
+        assertThat(put.method).isEqualTo("PUT")
+        assertThat(put.path).isEqualTo("/api/sentinel/entities/binary_sensor.a/ignore")
+        assertThat(put.body.readUtf8()).isEqualTo("""{"ignored":false}""")
+    }
+
+    @Test
     fun draftRuleOutlivesShortDefaultReadTimeoutAndParsesActions() = runTest {
         server.enqueue(MockResponse().setBodyDelay(1500, java.util.concurrent.TimeUnit.MILLISECONDS).setBody(
             """{"draft_id":"d1","summary":"s","alias":"a","level":"urgente","yaml":"y",

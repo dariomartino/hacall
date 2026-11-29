@@ -117,6 +117,17 @@ data class RequestDto(
 )
 @Serializable private data class CreateRuleReq(@SerialName("draft_id") val draftId: String)
 @Serializable private data class EnabledReq(val enabled: Boolean)
+@Serializable private data class IgnoredReq(val ignored: Boolean)
+
+@Serializable
+data class SentinelEntityDto(
+    @SerialName("entity_id") val entityId: String,
+    val name: String = "",
+    val area: String? = null,
+    val domain: String = "",
+    @SerialName("device_class") val deviceClass: String? = null,
+    val ignored: Boolean = false
+)
 
 @Serializable
 data class RuleDraftDto(
@@ -241,6 +252,13 @@ class BackendApi(
 
     suspend fun deleteRule(id: String) {
         execute("DELETE", "/api/rules/$id")
+    }
+
+    suspend fun sentinelEntities(): List<SentinelEntityDto> =
+        json.decodeFromString(ListSerializer(SentinelEntityDto.serializer()), execute("GET", "/api/sentinel/entities"))
+
+    suspend fun setSentinelIgnored(entityId: String, ignored: Boolean) {
+        execute("PUT", "/api/sentinel/entities/$entityId/ignore", json.encodeToString(IgnoredReq(ignored)))
     }
 }
 

@@ -15,7 +15,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(),
-    onNavigateToPersonas: () -> Unit = {}
+    onNavigateToPersonas: () -> Unit = {},
+    onNavigateToSentinelEntities: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -43,6 +44,11 @@ fun SettingsScreen(
                 OutlinedButton(onClick = onNavigateToPersonas, modifier = Modifier.fillMaxWidth()) { Text("Persone chiamante") }
             }
             if (uiState.paired) {
+                item {
+                    OutlinedButton(onClick = onNavigateToSentinelEntities, modifier = Modifier.fillMaxWidth()) {
+                        Text("Sentinel: entità ignorate")
+                    }
+                }
                 item { VoiceCard(uiState, viewModel::onEvent) }
             }
         }

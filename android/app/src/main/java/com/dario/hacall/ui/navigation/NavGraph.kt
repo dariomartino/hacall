@@ -23,6 +23,7 @@ import com.dario.hacall.ui.personas.PersonasScreen
 import com.dario.hacall.ui.personas.PersonasViewModel
 import com.dario.hacall.ui.rules.NewRuleScreen
 import com.dario.hacall.ui.rules.RulesScreen
+import com.dario.hacall.ui.sentinel.SentinelEntitiesScreen
 import com.dario.hacall.ui.settings.SettingsScreen
 
 @Composable
@@ -118,7 +119,14 @@ fun NavGraph(
 
             // 5. Settings Screen
             composable(Screen.Settings.route) {
-                SettingsScreen(onNavigateToPersonas = { navController.navigate(Screen.Personas.route) })
+                SettingsScreen(
+                    onNavigateToPersonas = { navController.navigate(Screen.Personas.route) },
+                    onNavigateToSentinelEntities = { navController.navigate(Screen.SentinelEntities.route) }
+                )
+            }
+
+            composable(Screen.SentinelEntities.route) {
+                SentinelEntitiesScreen(onBack = { navController.popBackStack() })
             }
 
             composable(Screen.Personas.route) {
