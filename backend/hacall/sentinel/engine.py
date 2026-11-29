@@ -31,7 +31,8 @@ SEED_WINDOW = 86400  # keys fired in the last day are not re-notified after an a
 
 
 class Triage(Protocol):
-    async def review(self, c: Candidate, states: dict, negatives: list[str]) -> Candidate | None: ...
+    async def review(self, c: Candidate, states: dict, negatives: list[str],
+                     automations: dict[str, list[str]] | None = None) -> Candidate | None: ...
 
 
 def _ts(iso: str | None) -> float | None:
@@ -47,6 +48,7 @@ class Sentinel:
         self.deps, self.esc, self.triage, self.cfg = deps, escalation, triage, cfg
         self._now, self._local_now, self._interval = now, local_now, interval
         self._registry = {}
+        self._related: dict[str, list[str]] = {}  # entity -> automations referencing it, until the next refresh
         self._since: dict[str, float] = {}
         self._state: dict[str, str] = {}  # last seen state, to tell state changes from attribute-only ones
         # keys fired in the current occurrence -> consecutive periodic evaluations without the candidate;
@@ -155,6 +157,7 @@ class Sentinel:
     async def _refresh(self) -> None:
         try:
             self._registry = await load_registry(self.deps.ha)
+            self._related = {}
         except Exception:
             log.exception("sentinel registry refresh failed, keeping the previous one")
 
@@ -228,7 +231,8 @@ class Sentinel:
         store = self.deps.store
         ignored = await store.recent_requests(f"{PREFIX}{c.detector}:", "ignored", NEGATIVES)
         negatives = [f"{r.title}: {r.context}"[:NEGATIVE_CHARS] for r in ignored]
-        reviewed = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, negatives)
+        reviewed = await self.triage.review(c, {e: states[e] for e in c.entities if e in states}, negatives,
+                                            await self._automations(c.entities))
         if reviewed is None:
             log.info("sentinel triage discarded %s:%s", c.detector, c.subject)
         c = reviewed
@@ -238,6 +242,22 @@ class Sentinel:
             log.info("sentinel weekly cap reached, %s:%s sent as info", c.detector, c.subject)
             c = replace(c, level="info")  # notify only, never a call
         return c
+
+    async def _automations(self, entities: list[str]) -> dict[str, list[str]]:
+        """Friendly names of the automations referencing each entity; on error the entity is left out."""
+        out = {}
+        for e in entities:
+            if e not in self._related:
+                try:
+                    r = await self.deps.ha.command({"type": "search/related", "item_type": "entity", "item_id": e})
+                    self._related[e] = list((r or {}).get("automation") or [])
+                except Exception as err:
+                    log.warning("sentinel search/related %s failed (%s)", e, type(err).__name__)
+                    continue
+            get = self.deps.ha.get_state
+            if names := [((get(a) or {}).get("attributes") or {}).get("friendly_name") or a for a in self._related[e]]:
+                out[e] = names
+        return out
 
     def _battery_recovered(self, st: dict | None) -> bool:
         try:

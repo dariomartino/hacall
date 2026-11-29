@@ -61,7 +61,7 @@ class PassTriage:
     def __init__(self):
         self.calls = []
 
-    async def review(self, c, states, negatives):
+    async def review(self, c, states, negatives, automations=None):
         self.calls.append(c)
         return c
 
@@ -252,7 +252,7 @@ async def test_submit_data_shape_and_clipping(fake_ha, env):
     kitchen(fake_ha)
     e = await env()
 
-    async def long(c, states, negatives):
+    async def long(c, states, negatives, automations=None):
         assert set(states) == {WIN, CLIMA} and negatives == []
         return Candidate(c.detector, "info", c.subject, "T" * 300, "C" * 3000, c.entities, c.resolved_when)
     e.triage.review = long
@@ -333,7 +333,7 @@ async def test_candidate_failure_retried_without_aborting_run(fake_ha, env):
     e = await env()
     orig, fails = e.triage.review, [KEY]
 
-    async def flaky(c, states, negatives):
+    async def flaky(c, states, negatives, automations=None):
         if f"sentinel:{c.detector}:{c.subject}" in fails:
             fails.clear()
             raise RuntimeError("llm down")
@@ -394,7 +394,7 @@ class GateTriage(PassTriage):
         super().__init__()
         self.gate = asyncio.Event()
 
-    async def review(self, c, states, negatives):
+    async def review(self, c, states, negatives, automations=None):
         self.calls.append(c)
         await self.gate.wait()
         return c
@@ -422,7 +422,7 @@ async def test_triage_discard_logged(fake_ha, env, caplog):
     kitchen(fake_ha)
     e = await env()
 
-    async def no(c, states, negatives):
+    async def no(c, states, negatives, automations=None):
         return None
     e.triage.review = no
     e.clock.advance(16)

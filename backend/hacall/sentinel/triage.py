@@ -20,6 +20,8 @@ SYSTEM = """Sei il filtro della Sentinella di una casa con Home Assistant.
 Ricevi un possibile problema rilevato da una regola automatica, lo stato delle entità coinvolte, l'ora
 e alcuni esempi passati dello stesso tipo che Dario ha ignorato (falsi allarmi).
 Decidi se vale la pena avvisare Dario. Scarta i casi simili agli esempi ignorati o chiaramente innocui.
+Ricevi anche le automazioni che gestiscono le entità coinvolte: se un'automazione gestisce già il problema
+(per esempio abbassa i termostati quando non c'è nessuno in casa), scarta il caso o abbassalo a "info".
 Rispondi solo con JSON: {"confirm": true|false, "level": "info"|"normale"|"urgente", "context": "..."}.
 "context" è un breve testo in italiano (massimo 500 caratteri) che l'assistente vocale userà in chiamata
 per spiegare a Dario cosa succede e cosa potrebbe fare."""
@@ -30,7 +32,8 @@ class Triage:
         self.llm, self.per_hour, self._now = llm, per_hour, now
         self._calls: deque[float] = deque()  # LLM call times in the last hour
 
-    async def review(self, c: Candidate, states: dict, negatives: list[str]) -> Candidate | None:
+    async def review(self, c: Candidate, states: dict, negatives: list[str],
+                     automations: dict[str, list[str]] | None = None) -> Candidate | None:
         if self.llm is None or c.detector == "safety_alarm":
             return c
         now = self._now()
@@ -41,7 +44,8 @@ class Triage:
             return c
         self._calls.append(now)
         try:
-            d = await asyncio.wait_for(self.llm.json(SYSTEM, self._user(c, states, negatives, now)), TIMEOUT)
+            user = self._user(c, states, negatives, now, automations or {})
+            d = await asyncio.wait_for(self.llm.json(SYSTEM, user), TIMEOUT)
             if not isinstance(d, dict):
                 raise ValueError("triage reply is not an object")
         except Exception as e:  # fail open; the message never carries keys
@@ -57,12 +61,15 @@ class Triage:
         return replace(c, level=level, context=ctx)
 
     @staticmethod
-    def _user(c: Candidate, states: dict, negatives: list[str], now: float) -> str:
+    def _user(c: Candidate, states: dict, negatives: list[str], now: float,
+              automations: dict[str, list[str]]) -> str:
         st = {e: {"state": s.get("state"), "attributes": s.get("attributes", {}),
                   "last_changed": s.get("last_changed")} for e, s in states.items()}
         neg = "\n".join(f"- {n}" for n in negatives) or "(nessuno)"
+        autos = "".join(f"Automazioni che gestiscono {((states.get(e) or {}).get('attributes') or {}).get('friendly_name', e)}: "
+                        f"{', '.join(names)}\n" for e, names in automations.items())
         return (f"Ora: {datetime.fromtimestamp(now):%Y-%m-%d %H:%M (%A)}\n"
                 f"Regola: {c.detector} ({LABELS[c.detector]}), livello massimo {c.level}\n"
                 f"Titolo: {c.title}\nDescrizione: {c.context}\n"
-                f"Stati: {json.dumps(st, ensure_ascii=False, default=str)}\n"
+                f"Stati: {json.dumps(st, ensure_ascii=False, default=str)}\n{autos}"
                 f"Esempi ignorati:\n{neg}")

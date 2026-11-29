@@ -151,9 +151,38 @@ async def test_zero_per_hour_disables_triage():
 async def test_triage_waits_for_primary_timeout_plus_fallback(monkeypatch):
     from hacall import rulegen
     from hacall.sentinel import triage
-    scale = 0.002  # same ratios as production, milliseconds instead of seconds
+    scale = 0.01  # same ratios as production, milliseconds instead of seconds
     monkeypatch.setattr(triage, "TIMEOUT", triage.TIMEOUT * scale)
     # primary model times out, the fallback answers 5 s later
     llm = FakeLLM({"confirm": False, "level": "info", "context": "x"},
                   delay=(rulegen.GEMINI_PRIMARY_TIMEOUT + 5) * scale)
     assert await Triage(llm, 20).review(cand(), {}, []) is None  # triaged, not failed open
+
+
+async def test_triage_sees_managing_automations(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("automation.eco", "on", {"friendly_name": "Termostati eco fuori casa"})
+    fake_ha.related = {"climate.c": {"automation": ["automation.eco"], "entity": ["climate.c"]}}
+    e = await env()
+    llm = FakeLLM({"confirm": False, "level": "info", "context": "x"})
+    e.s.triage = Triage(llm, 20)
+    e.clock.advance(16)
+    await e.s.evaluate()
+    [(system, user)] = llm.calls
+    assert "Automazioni che gestiscono climate.c: Termostati eco fuori casa" in user
+    assert "automazione" in system.lower() and e.esc.subs == []
+    await e.s.evaluate()
+    assert sorted(fake_ha.related_calls) == ["binary_sensor.f", "climate.c"]  # cached
+
+
+async def test_related_error_does_not_break_triage(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.fail_type = "search/related"
+    e = await env()
+    llm = FakeLLM({"confirm": True, "level": "normale", "context": "ok"})
+    e.s.triage = Triage(llm, 20)
+    e.clock.advance(16)
+    await e.s.evaluate()
+    [(system, user)] = llm.calls
+    assert "Automazioni che gestiscono" not in user
+    assert e.esc.subs[0]["context"].endswith("] ok")

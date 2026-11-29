@@ -22,6 +22,8 @@ class FakeHA:
         self.areas: list[dict] = []
         self.labels: list[dict] = []
         self.automation_configs: dict[str, dict] = {}
+        self.related: dict[str, dict] = {}  # entity_id -> search/related reply
+        self.related_calls: list[str] = []
         self.validate_error: str | None = None
         self.new_entity_labels: list[str] = []
         self.hang_next: str | None = None
@@ -176,6 +178,9 @@ class FakeHA:
             bad = {"valid": False, "error": self.validate_error}
             good = {"valid": True, "error": None}
             ok["result"] = {"triggers": bad if self.validate_error else good, "conditions": good}
+        elif t == "search/related":
+            self.related_calls.append(m["item_id"])
+            ok["result"] = self.related.get(m["item_id"], {})
         elif t == "fire_event":
             self.events.append({"event_type": m["event_type"], "event_data": m.get("event_data", {})})
         await ws.send_json(ok)
