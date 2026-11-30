@@ -1,7 +1,7 @@
 name: "HA Voice Call"
 slug: ha_voice_call
 description: "Chiamate vocali con l'AI per controllare la casa"
-version: "0.6.1"
+version: "0.6.2"
 startup: application
 boot: auto
 init: false

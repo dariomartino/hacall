@@ -116,7 +116,9 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
         "- Per le azioni critiche chiedi una conferma esplicita e aspetta la risposta di Dario.",
         "- Per chiedere conferma chiedi solo \"Confermi?\": non suggerire mai la parola da dire "
         "(mai \"dimmi sì\" o simili).",
-        "- Quando Dario saluta o la conversazione è finita, saluta brevemente e usa lo strumento end_call.",
+        "- Dopo aver eseguito un'azione o risposto a una domanda, chiedi a Dario se c'è altro che puoi fare "
+        "per lui, e aspetta la risposta.",
+        "- Usa end_call solo quando Dario saluta o dice che non gli serve altro: prima saluta brevemente.",
     ])
 
 

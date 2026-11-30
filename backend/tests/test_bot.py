@@ -149,7 +149,8 @@ def test_system_prompt_contains_persona_and_context():
                                  [{"entity_id": "lock.porta", "state": "unlocked", "attributes": {}}],
                                  datetime(2026, 11, 24, 18, 30))
     for s in ("Jarvis", "formale", "Porta aperta", "La porta è aperta da 10 minuti",
-              "lock.porta", "unlocked", "end_call", "24/11/2026 18:30"):
+              "lock.porta", "unlocked", "end_call", "24/11/2026 18:30",
+              "c'è altro che puoi fare"):
         assert s in prompt
 
 

@@ -266,7 +266,8 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
             required=["domain", "service", "entity_id"]),
         FunctionSchema(
             name="end_call",
-            description="Chiude la chiamata dopo aver salutato.",
+            description="Chiude la chiamata. Usalo solo dopo che Dario ha salutato o ha detto che non gli "
+                        "serve altro, e dopo aver salutato. Mai subito dopo un'azione.",
             properties={},
             required=[]),
     ])
