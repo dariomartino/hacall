@@ -46,6 +46,9 @@ class HACallConnection(
 
     private var telecomMuted = false
 
+    /** Set while Core-Telecom mirrors this call (Android Auto): speaker on/off goes through it. */
+    @Volatile var speakerRequest: ((Boolean) -> Unit)? = null
+
     private val handler = Handler(Looper.getMainLooper())
     private val noAnswerTimeout = Runnable { onNoAnswer() }
 
@@ -96,6 +99,13 @@ class HACallConnection(
             CallNotificationManager.getInstance(ctx).cancelRingingNotification(callId)
             CallAudioService.start(ctx, call)
         }
+    }
+
+    /** An outgoing call the backend accepted: active at once, with the call's audio focus. */
+    fun activateOutgoing() {
+        setActive()
+        _stateFlow.value = CallState.ACTIVE
+        acquireAudioFocus()
     }
 
     override fun onReject() {

@@ -141,13 +141,18 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
         }
     }
 
-    /** Hands the call to Telecom; false means it did and Telecom owns the ringing UI. */
+    /** Hands the call to Telecom; false means it did and Telecom owns the ringing UI. True also in the car. */
     private fun canPostRingingUi(call: IncomingCall, caller: CallerInfo, linksJson: String?): Boolean {
         if (Build.VERSION.SDK_INT >= 34) {
             val nm = getSystemService(NotificationManager::class.java)
             if (nm?.canUseFullScreenIntent() == false) Log.w(TAG, "USE_FULL_SCREEN_INTENT not granted: ringing UI may not show on lock screen")
         }
         if (ActivityCompat.checkSelfPermission(this, Manifest.permission.MANAGE_OWN_CALLS) != PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
+        // In the car: Core-Telecom so Android Auto rings it; our notification still rings the phone.
+        if (CarTelecom.inCar(waitMs = 1_000)) {
+            CarTelecom.ringIncoming(applicationContext, call, caller.name)
             return true
         }
         return try {

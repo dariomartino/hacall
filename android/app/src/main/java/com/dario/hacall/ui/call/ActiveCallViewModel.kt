@@ -19,6 +19,7 @@ import com.dario.hacall.service.CallAudioService
 import com.dario.hacall.service.CallEngineHolder
 import com.dario.hacall.service.CallEvent
 import com.dario.hacall.service.CallState
+import com.dario.hacall.service.CarTelecom
 import com.dario.hacall.service.HACallConnectionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -108,10 +109,12 @@ private suspend fun defaultPlaceCall(): AnsweredCall = withContext(Dispatchers.I
 
 /**
  * Same as an answered incoming call on the fallback path: no Telecom connection, the service owns the audio.
+ * In the car the call also goes through Core-Telecom, so Android Auto shows it and routes the audio.
  * Hands the call to the service started at dial time; false (call ended locally) if that service is not running.
  */
 private fun defaultStartAudio(call: AnsweredCall): Boolean {
     HACallConnectionManager.markAnswered(call)
+    if (CarTelecom.inCar()) CarTelecom.startOutgoing(HACallApp.instance, call)
     if (CallAudioService.dialed(call)) return true
     CallAudioService.endCall(HACallApp.instance, call.callId, "error")
     return false

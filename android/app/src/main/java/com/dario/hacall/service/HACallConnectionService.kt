@@ -31,6 +31,26 @@ class HACallConnectionService : ConnectionService() {
             )
         }
 
+        /** The ringing connection for [call]: from Telecom's incoming request, or for the car (CarTelecom). */
+        fun incomingConnection(context: Context, call: IncomingCall, callerName: String?): HACallConnection =
+            HACallConnection(context, isIncoming = true).apply {
+                callId = call.callId
+                callToken = call.callToken
+                title = call.title
+                personaId = call.personaId
+                level = call.level
+                ts = call.ts
+                links = call.links
+
+                setAddress(Uri.fromParts(PhoneAccount.SCHEME_SIP, "assistant@homeassistant.local", null), TelecomManager.PRESENTATION_ALLOWED)
+                setCallerDisplayName(callerName ?: call.title, TelecomManager.PRESENTATION_ALLOWED)
+                connectionCapabilities = Connection.CAPABILITY_MUTE or Connection.CAPABILITY_HOLD or Connection.CAPABILITY_SUPPORT_HOLD
+                connectionProperties = Connection.PROPERTY_SELF_MANAGED
+                audioModeIsVoip = true
+                setRinging()
+                startRingingTimeout(ringTimeoutMs(System.currentTimeMillis(), call.ts))
+            }
+
         fun registerPhoneAccount(context: Context) {
             val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return
             val handle = getPhoneAccountHandle(context)
@@ -58,26 +78,16 @@ class HACallConnectionService : ConnectionService() {
         val callToken = extras.getString(EXTRA_CALL_TOKEN) ?: return Connection.createFailedConnection(
             DisconnectCause(DisconnectCause.ERROR, "Missing call_token")
         )
-        val title = extras.getString(EXTRA_TITLE) ?: "Home Assistant"
-
-        val connection = HACallConnection(applicationContext, isIncoming = true).apply {
-            this.callId = callId
-            this.callToken = callToken
-            this.title = title
-            this.personaId = extras.getString(EXTRA_PERSONA_ID)
-            this.level = extras.getString(EXTRA_LEVEL).orEmpty()
-            this.ts = extras.getLong(EXTRA_TS, System.currentTimeMillis())
-            this.links = parseLinks(extras.getString(EXTRA_LINKS))
-
-            setAddress(Uri.fromParts(PhoneAccount.SCHEME_SIP, "assistant@homeassistant.local", null), TelecomManager.PRESENTATION_ALLOWED)
-            setCallerDisplayName(extras.getString(EXTRA_CALLER_NAME) ?: title, TelecomManager.PRESENTATION_ALLOWED)
-            connectionCapabilities = Connection.CAPABILITY_MUTE or Connection.CAPABILITY_HOLD or Connection.CAPABILITY_SUPPORT_HOLD
-            connectionProperties = Connection.PROPERTY_SELF_MANAGED
-            audioModeIsVoip = true
-            setRinging()
-            startRingingTimeout(ringTimeoutMs(System.currentTimeMillis(), this.ts))
-        }
-
+        val call = IncomingCall(
+            callId = callId,
+            callToken = callToken,
+            title = extras.getString(EXTRA_TITLE) ?: "Home Assistant",
+            personaId = extras.getString(EXTRA_PERSONA_ID),
+            level = extras.getString(EXTRA_LEVEL).orEmpty(),
+            ts = extras.getLong(EXTRA_TS, System.currentTimeMillis()),
+            links = parseLinks(extras.getString(EXTRA_LINKS))
+        )
+        val connection = incomingConnection(applicationContext, call, extras.getString(EXTRA_CALLER_NAME))
         HACallConnectionManager.setActiveConnection(connection)
         return connection
     }

@@ -5,6 +5,7 @@ import com.dario.hacall.data.local.AppDatabase
 import com.dario.hacall.data.persona.PersonaRepository
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.service.CallNotificationManager
+import com.dario.hacall.service.CarTelecom
 import com.dario.hacall.service.HACallConnectionService
 
 class HACallApp : Application() {
@@ -33,5 +34,6 @@ class HACallApp : Application() {
         } catch (e: Exception) {
             e.printStackTrace()
         }
+        CarTelecom.init(this)
     }
 }

@@ -55,6 +55,7 @@ object CallEngineHolder {
     /** Speaker on/off: through Telecom on the Telecom path, AudioManager on the fallback path. */
     fun setSpeaker(on: Boolean) {
         val conn = connection
+        conn?.speakerRequest?.let { it(on); return }
         if (conn != null && conn.state == Connection.STATE_ACTIVE) {
             @Suppress("DEPRECATION") // getCallAudioState: the replacement needs API 34
             val bluetooth = (conn.callAudioState?.supportedRouteMask ?: 0) and CallAudioState.ROUTE_BLUETOOTH != 0
