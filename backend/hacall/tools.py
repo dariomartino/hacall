@@ -42,6 +42,7 @@ class CallScope:
     # Notes for requests added after answer: an attempt starts with them, the live one also gets them queued.
     notes: list[str] = field(default_factory=list)
     inject: Callable[[str], Awaitable[None]] | None = None  # set by the running attempt
+    outgoing: bool = False  # Dario called home (calls.start_outgoing); never inferred from the title
 
 
 def check_actions(actions: list[AllowedAction]) -> None:

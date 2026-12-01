@@ -423,6 +423,22 @@ def test_prompt_lists_entities_with_name_and_forbids_suggesting_answer():
     assert "Confermi?" in prompt and "dimmi sì" in prompt
 
 
+def test_run_call_title_alone_does_not_make_an_outgoing_call():
+    """An HA request may be titled like an outgoing call: only the scope flag counts."""
+    prompts = []
+
+    def capture(profile, settings, prompt):
+        prompts.append(prompt)
+        raise RuntimeError("stop here")
+
+    call = make_call()
+    call.title = "Chiamata di Dario"
+    run(factory=capture, call=call)
+    run(factory=capture, scope=CallScope(entities=[], allowed_actions=[], outgoing=True))
+    assert "Dario sta chiamando casa" not in prompts[0]
+    assert "Dario sta chiamando casa" in prompts[1]
+
+
 def test_run_call_prompt_lists_ha_entities():
     prompts = []
 
@@ -787,6 +803,16 @@ def test_no_fallback_hangs_up_ai_unavailable():
         assert built == ["gem"], fallback
         assert msgs == [{"type": "hangup", "reason": "ai_unavailable"}]
         assert reason == "failed" and call.voice_profile == "gem"
+
+
+def test_unknown_fallback_profile_is_no_fallback():
+    """Settings validates the name at load; a stale one must still not crash the call."""
+    settings = fallback_settings()
+    settings.fallback_voice_profile = "ghost"
+    factory, built = by_profile({"gem": None})
+    msgs, reason, _, _ = run(factory=factory, settings=settings)
+    assert built == ["gem"]
+    assert msgs == [{"type": "hangup", "reason": "ai_unavailable"}] and reason == "failed"
 
 
 def test_fallback_used_only_once():

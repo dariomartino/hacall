@@ -266,7 +266,10 @@ def _fallback_for(settings: Settings, profile: VoiceProfile) -> VoiceProfile | N
     name = settings.fallback_voice_profile
     if not name or name == profile.name:
         return None
-    fallback = get_profile(settings, name)
+    try:
+        fallback = get_profile(settings, name)
+    except KeyError:  # a stale name means no fallback, not a failed call
+        return None
     return None if profile_problems(settings, fallback) else fallback
 
 
@@ -288,7 +291,7 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, None)
     states = prompt_states(deps.ha.all_states(), settings, scope, await deps.ha.exposed_entities())
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now(),
-                                 outgoing=call.title == OUTGOING_TITLE)
+                                 outgoing=scope.outgoing)
     fallback = _fallback_for(settings, profile)
     link = _Link()
     call.voice_profile = profile.name

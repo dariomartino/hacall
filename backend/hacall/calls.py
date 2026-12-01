@@ -88,7 +88,7 @@ class CallService:
             tokens = await store.fcm_tokens() if push else []
             if push and not tokens:
                 raise RuntimeError("no_device")
-            persona = (await store.get_persona(persona_id) if persona_id else None)                 or await store.default_persona()
+            persona = (await store.get_persona(persona_id) if persona_id else None) or await store.default_persona()
             try:
                 profile = get_profile(settings, voice_profile or (persona and persona.voice_profile))
             except KeyError:
@@ -106,7 +106,7 @@ class CallService:
         except BaseException:
             self._active = None
             raise
-        self._scopes[call_id] = CallScope(entities=entities, allowed_actions=allowed_actions)
+        self._scopes[call_id] = CallScope(entities=entities, allowed_actions=allowed_actions, outgoing=not push)
         self._request_ids[call_id] = list(request_ids)
         self._timers[call_id] = asyncio.create_task(self._no_answer(call_id, timeout))
         return incoming_call_payload(call_id, token, title, pid or "", level, int(now * 1000), links), tokens
