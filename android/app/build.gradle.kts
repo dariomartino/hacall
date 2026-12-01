@@ -83,7 +83,8 @@ android {
 dependencies {
     // --- Core AndroidX & Architecture ---
     implementation("androidx.core:core-ktx:1.12.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
+    // 2.8.7: core-telecom pulls lifecycle 2.8.1, which crashes with Compose 1.6 (fixed in 2.8.2).
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.activity:activity-compose:1.8.2")
     implementation("androidx.appcompat:appcompat:1.6.1")
 
@@ -100,8 +101,8 @@ dependencies {
 
     // --- Compose Navigation & ViewModel ---
     implementation("androidx.navigation:navigation-compose:2.7.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
     // --- Kotlin Coroutines ---
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
@@ -129,6 +130,10 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging-ktx:23.4.1")
 
     implementation("androidx.security:security-crypto:1.0.0")
+
+    // --- Android Auto: car screen + calls through Telecom (core-telecom 1.1 needs Kotlin 2.2) ---
+    implementation("androidx.car.app:app:1.7.0")
+    implementation("androidx.core:core-telecom:1.0.1")
 
     // --- Debugging UI Tools ---
     debugImplementation("androidx.compose.ui:ui-tooling")

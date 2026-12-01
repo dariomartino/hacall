@@ -81,6 +81,26 @@
                 android:resource="@xml/call_home_widget" />
         </receiver>
 
+        <!-- Android Auto: "Chiama casa" on the car screen -->
+        <service
+            android:name=".ui.car.CallHomeCarAppService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/widget_call_home">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.CALLING" />
+            </intent-filter>
+        </service>
+
+        <meta-data
+            android:name="androidx.car.app.minCarApiLevel"
+            android:value="1" />
+
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".ui.alert.SuppressConfirmActivity"
             android:exported="false"
