@@ -98,6 +98,22 @@ class BackendApiTest {
     }
 
     @Test
+    fun outgoingCallReturnsSocketFields() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """{"call_id":"c1","call_token":"tok","title":"Chiamata di Dario","persona_id":"","level":"normale","ts":"1"}"""))
+        val r = api().outgoingCall(null, "a")
+        assertThat(listOf(r.callId, r.callToken, r.title, r.personaId)).containsExactly("c1", "tok", "Chiamata di Dario", "").inOrder()
+        val req = server.takeRequest()
+        assertThat(req.path).isEqualTo("/api/calls/outgoing")
+        assertThat(req.body.readUtf8()).contains(""""voice_profile":"a"""")
+    }
+
+    @Test
+    fun aiUnavailableHasItsOwnMessage() {
+        assertThat(backendErrorMessage(BackendException(503, "ai_unavailable"))).isEqualTo("Assistente non disponibile")
+    }
+
+    @Test
     fun putPersonasUsesSnakeCase() = runTest {
         server.enqueue(MockResponse().setResponseCode(204))
         api().putPersonas(listOf(PersonaDto("p", "Nome", "Ai", "informale", null, true)))

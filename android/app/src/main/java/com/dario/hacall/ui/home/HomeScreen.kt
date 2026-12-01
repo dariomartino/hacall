@@ -29,7 +29,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import com.dario.hacall.network.CallDto
+import com.dario.hacall.ui.call.ActiveCallActivity
+import com.dario.hacall.ui.theme.CallGreen
 import com.dario.hacall.ui.history.formatTime
 import com.dario.hacall.ui.history.statusLabel
 
@@ -133,8 +137,14 @@ fun HomeScreen(
             item { LastCallCard(state.lastCall, onOpenCall) }
             if (state.paired) {
                 item {
-                    Button(onClick = viewModel::testCall, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-                        Text("Chiamata di prova")
+                    Button(
+                        onClick = { ctx.startActivity(ActiveCallActivity.outgoingCallIntent(ctx)) },
+                        modifier = Modifier.fillMaxWidth().height(64.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CallGreen)
+                    ) {
+                        Icon(Icons.Filled.Call, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Chiama casa", style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }

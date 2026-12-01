@@ -45,6 +45,7 @@ fun ActiveCallScreen(
     callToken: String = "",
     personaId: String? = null,
     level: String = "",
+    outgoing: Boolean = false,
     viewModel: ActiveCallViewModel = viewModel(),
     onCallEnded: () -> Unit
 ) {
@@ -52,7 +53,8 @@ fun ActiveCallScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(callId) {
-        viewModel.initializeCall(callId, isIncoming, title, prompt, callToken, personaId, level)
+        if (outgoing) viewModel.initializeOutgoing()
+        else viewModel.initializeCall(callId, isIncoming, title, prompt, callToken, personaId, level)
     }
 
     // Scroll to bottom when new transcription arrives
@@ -319,7 +321,11 @@ fun ActiveCallLayout(
             val minutes = uiState.callDurationSeconds / 60
             val seconds = uiState.callDurationSeconds % 60
             Text(
-                text = if (uiState.connected) String.format("%02d:%02d", minutes, seconds) else "Connessione…",
+                text = when {
+                    uiState.connected -> String.format("%02d:%02d", minutes, seconds)
+                    uiState.dialing -> "In chiamata…"
+                    else -> "Connessione…"
+                },
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Light,
                 color = HAPrimaryLight
@@ -334,7 +340,11 @@ fun ActiveCallLayout(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (uiState.connected) "In chiamata" else "Connessione…",
+                    text = when {
+                        uiState.connected -> "In chiamata"
+                        uiState.dialing -> "Squilla…"
+                        else -> "Connessione…"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.7f)
                 )

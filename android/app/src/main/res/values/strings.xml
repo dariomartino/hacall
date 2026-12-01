@@ -16,4 +16,6 @@
     <string name="default_caller_title">Home Assistant</string>
     <string name="mic_permission_title">Chiamata non avviata: microfono</string>
     <string name="mic_permission_text">Apri HA Voice Call e concedi il permesso del microfono per poter parlare durante le chiamate.</string>
+    <string name="widget_call_home">Chiama casa</string>
+    <string name="widget_call_home_desc">Un tocco e chiami casa: risponde l\'assistente</string>
 </resources>

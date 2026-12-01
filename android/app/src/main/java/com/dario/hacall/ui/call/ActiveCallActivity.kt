@@ -1,5 +1,6 @@
 package com.dario.hacall.ui.call
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
@@ -8,10 +9,16 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
+import com.dario.hacall.HACallApp
 import com.dario.hacall.service.AnsweredCall
 import com.dario.hacall.service.HACallConnectionManager
 import com.dario.hacall.service.HACallConnectionService
+import com.dario.hacall.ui.MainActivity
 import com.dario.hacall.ui.theme.HACallTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class ActiveCallActivity : ComponentActivity() {
@@ -20,6 +27,11 @@ class ActiveCallActivity : ComponentActivity() {
         const val ACTION_INCOMING_CALL = "com.dario.hacall.ACTION_INCOMING_CALL"
         const val ACTION_ANSWER_CALL = "com.dario.hacall.ACTION_ANSWER_CALL"
         const val ACTION_SHOW_CALL = "com.dario.hacall.ACTION_SHOW_CALL"
+        /** Dario calls home ("Chiama casa" button and widget). */
+        const val ACTION_OUTGOING_CALL = "com.dario.hacall.ACTION_OUTGOING_CALL"
+
+        fun outgoingCallIntent(context: Context): Intent =
+            Intent(context, ActiveCallActivity::class.java).setAction(ACTION_OUTGOING_CALL)
 
         const val EXTRA_CALL_ID = "call_id"
         const val EXTRA_TITLE = "title"
@@ -45,6 +57,23 @@ class ActiveCallActivity : ComponentActivity() {
         params = paramsOf(intent) ?: paramsOf(null)!!
         handleAnswer(intent)
 
+        if (params.outgoing) {
+            // The device key may touch the Keystore: read it off the main thread before dialing.
+            lifecycleScope.launch {
+                if (withContext(Dispatchers.IO) { HACallApp.userPreferences.deviceKey } != null) {
+                    show()
+                } else {
+                    // Not paired (e.g. from the widget): the app is where pairing happens.
+                    startActivity(Intent(this@ActiveCallActivity, MainActivity::class.java))
+                    finish()
+                }
+            }
+        } else {
+            show()
+        }
+    }
+
+    private fun show() {
         setContent {
             val p = params
             HACallTheme(darkTheme = true) {
@@ -56,6 +85,7 @@ class ActiveCallActivity : ComponentActivity() {
                     callToken = p.token,
                     personaId = p.personaId,
                     level = p.level,
+                    outgoing = p.outgoing,
                     onCallEnded = { finish() }
                 )
             }
@@ -64,13 +94,15 @@ class ActiveCallActivity : ComponentActivity() {
 
     private class CallParams(
         val callId: String, val isIncoming: Boolean, val title: String,
-        val prompt: String, val token: String, val personaId: String?, val level: String
+        val prompt: String, val token: String, val personaId: String?, val level: String,
+        val outgoing: Boolean = false
     )
 
     private var params by mutableStateOf(CallParams("", false, "", "", "", null, ""))
 
     /** Null when the intent names no call (keeps the current one on screen). */
     private fun paramsOf(i: Intent?): CallParams? {
+        if (i?.action == ACTION_OUTGOING_CALL) return CallParams("outgoing", false, "", "", "", null, "", outgoing = true)
         val id = i?.getStringExtra(EXTRA_CALL_ID)
         if (id == null && i != null) return null
         return CallParams(
@@ -88,7 +120,8 @@ class ActiveCallActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        paramsOf(intent)?.let { params = it } // the screen re-initializes when callId changes
+        // A "Chiama casa" tap while this screen is open just shows the call in progress.
+        if (intent.action != ACTION_OUTGOING_CALL) paramsOf(intent)?.let { params = it } // the screen re-initializes when callId changes
         handleAnswer(intent)
     }
 

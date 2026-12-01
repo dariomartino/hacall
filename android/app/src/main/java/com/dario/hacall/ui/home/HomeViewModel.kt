@@ -5,9 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.dario.hacall.HACallApp
 import com.dario.hacall.data.preferences.UserPreferences
 import com.dario.hacall.network.BackendApi
-import com.dario.hacall.network.BackendException
 import com.dario.hacall.network.CallDto
-import com.dario.hacall.network.backendErrorMessage
 import com.dario.hacall.network.sharedHttpClient
 import com.dario.hacall.service.fetchFcmToken
 import kotlinx.coroutines.CancellationException
@@ -26,7 +24,6 @@ data class HomeUiState(
     /** False also when the backend is unreachable. */
     val haConnected: Boolean = false,
     val lastCall: CallDto? = null,
-    val busy: Boolean = false,
     val message: String? = null
 )
 
@@ -72,29 +69,6 @@ class HomeViewModel(
                     if (e is CancellationException) throw e
                     _uiState.update { it.copy(lastCall = null) }
                 }
-            }
-        }
-    }
-
-    fun testCall() {
-        if (_uiState.value.busy) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(busy = true) }
-            try {
-                val settings = prefs.userSettingsFlow.first()
-                val key = withContext(io) { prefs.deviceKey }
-                apiFactory(settings.backendUrl, key).testCall(null, settings.defaultVoiceProfile.ifBlank { null })
-                _uiState.update { it.copy(message = "Chiamata di prova avviata") }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (e is BackendException && e.code == 422 && e.detail == "unknown_voice_profile") {
-                    prefs.updateDefaultVoiceProfile("") // stale default: fall back to the server's
-                    _uiState.update { it.copy(message = "Profilo voce non più disponibile, scegline un altro") }
-                } else {
-                    _uiState.update { it.copy(message = backendErrorMessage(e)) }
-                }
-            } finally {
-                _uiState.update { it.copy(busy = false) }
             }
         }
     }

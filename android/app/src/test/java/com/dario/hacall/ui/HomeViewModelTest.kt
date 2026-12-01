@@ -72,23 +72,6 @@ class HomeViewModelTest {
         assertThat(s.haConnected).isTrue()
     }
 
-    @Test fun testCallUsesDefaultVoiceProfileAndReportsOk() {
-        val vm = vm()
-        vm.testCall()
-        coVerify { api.testCall(null, "v1") }
-        assertThat(vm.uiState.value.message).isEqualTo("Chiamata di prova avviata")
-        assertThat(vm.uiState.value.busy).isFalse()
-    }
-
-    @Test fun testCallBusyConflictShowsMessage() {
-        coEvery { api.testCall(any(), any()) } throws BackendException(409, "busy")
-        val vm = vm()
-        vm.testCall()
-        assertThat(vm.uiState.value.message).isEqualTo("Una chiamata è già in corso")
-        vm.clearMessage()
-        assertThat(vm.uiState.value.message).isNull()
-    }
-
     @Test fun refreshResendsFcmTokenWhenPaired() {
         vm()
         coVerify(exactly = 1) { api.putFcmToken("fcm-t") }
@@ -105,13 +88,5 @@ class HomeViewModelTest {
         key = null
         vm()
         coVerify(exactly = 0) { api.putFcmToken(any()) }
-    }
-
-    @Test fun staleVoiceProfileClearsDefaultAndExplains() {
-        coEvery { api.testCall(any(), any()) } throws BackendException(422, "unknown_voice_profile")
-        val vm = vm()
-        vm.testCall()
-        assertThat(vm.uiState.value.message).isEqualTo("Profilo voce non più disponibile, scegline un altro")
-        coVerify { prefs.updateDefaultVoiceProfile("") }
     }
 }

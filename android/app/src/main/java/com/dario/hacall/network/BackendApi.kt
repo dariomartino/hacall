@@ -96,6 +96,15 @@ data class CallDetailDto(
     @SerialName("voice_profile") val voiceProfile: String?
 )
 @Serializable private data class TestCallResp(@SerialName("call_id") val callId: String)
+/** What /ws/call needs for an outgoing call, as the incoming-call push carries it. */
+@Serializable data class OutgoingCallDto(
+    @SerialName("call_id") val callId: String,
+    @SerialName("call_token") val callToken: String,
+    val title: String = "",
+    @SerialName("persona_id") val personaId: String = ""
+) {
+    override fun toString() = "OutgoingCallDto(callId=$callId, callToken=***, title=$title, personaId=$personaId)"
+}
 @Serializable private data class DeclineReq(val reason: String)
 @Serializable private data class RespondReq(val action: String)
 
@@ -216,6 +225,12 @@ class BackendApi(
             execute("POST", "/api/calls/test", json.encodeToString(TestCallReq(personaId, voiceProfile)))
         ).callId
 
+    /** POST /api/calls/outgoing: Dario calls home, no push; the app connects at once. */
+    suspend fun outgoingCall(personaId: String?, voiceProfile: String?): OutgoingCallDto =
+        json.decodeFromString(
+            execute("POST", "/api/calls/outgoing", json.encodeToString(TestCallReq(personaId, voiceProfile)))
+        )
+
     suspend fun decline(callId: String, reason: String) {
         execute("POST", "/api/calls/$callId/decline", json.encodeToString(DeclineReq(reason)))
     }
@@ -280,6 +295,7 @@ fun backendErrorMessage(e: Throwable): String = when {
     e is BackendException && e.code == 401 -> "Dispositivo non autorizzato, associa di nuovo"
     e is BackendException && e.code == 409 && e.detail == "busy" -> "Una chiamata è già in corso"
     e is BackendException && e.code == 409 && e.detail == "no_device" -> "Nessun dispositivo registrato per le notifiche"
+    e is BackendException && e.code == 503 && e.detail == "ai_unavailable" -> "Assistente non disponibile"
     e is BackendException && e.code == 503 -> "Notifiche push non disponibili sul server"
     e is BackendException -> "Errore del backend (${e.code})"
     else -> "Errore imprevisto"

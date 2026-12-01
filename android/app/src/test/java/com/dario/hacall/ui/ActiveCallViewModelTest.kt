@@ -4,15 +4,20 @@ import com.dario.hacall.audio.CallAudioEngine
 import com.dario.hacall.audio.PcmSink
 import com.dario.hacall.audio.PcmSource
 import com.dario.hacall.network.CallSocket
+import com.dario.hacall.network.BackendException
+import com.dario.hacall.service.AnsweredCall
 import com.dario.hacall.service.CallEvent
 import com.dario.hacall.service.CallState
 import com.dario.hacall.ui.call.ActiveCallUiEvent
 import com.dario.hacall.ui.call.ActiveCallViewModel
 import com.dario.hacall.ui.call.CallLine
 import com.dario.hacall.ui.call.PersonaView
+import com.dario.hacall.ui.call.Ringback
 import com.dario.hacall.ui.call.priorityBadge
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -245,5 +250,86 @@ class ActiveCallViewModelTest {
         assertThat(priorityBadge("urgente").first).isEqualTo("URGENTE")
         assertThat(priorityBadge("info").first).isEqualTo("INFO")
         assertThat(priorityBadge("").first).isEqualTo("NORMALE")
+    }
+
+    // --- outgoing call ("Chiama casa") ---
+
+    private class FakeRingback : Ringback {
+        var rings = 0
+        var stopped = false
+        override fun ring(ms: Int) { rings++ }
+        override fun stop() { stopped = true }
+    }
+
+    private val home = AnsweredCall("c9", "tok", "p1", "Chiamata di Dario")
+
+    private fun outVm(tone: FakeRingback, started: MutableList<AnsweredCall>, declined: MutableList<String>,
+                      place: suspend () -> AnsweredCall) = ActiveCallViewModel(
+        engines = engines, callEvents = events, setSpeaker = {}, loadPersona = { PersonaView("Maria", null) },
+        placeCall = place, ringback = { tone }, startAudio = { started += it }, declineOutgoing = { declined += it }
+    )
+
+    @Test
+    fun outgoingRingsTwiceThenConnectsAudio() = runTest {
+        val tone = FakeRingback(); val started = mutableListOf<AnsweredCall>()
+        val vm = outVm(tone, started, mutableListOf()) { home }
+        vm.initializeOutgoing()
+        runCurrent()
+        assertThat(vm.uiState.value.dialing).isTrue()
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.ACTIVE)
+        assertThat(tone.rings).isEqualTo(1)
+        assertThat(started).isEmpty()
+        advanceTimeBy(6001)
+        assertThat(tone.rings).isEqualTo(2)
+        assertThat(tone.stopped).isTrue()
+        assertThat(started).containsExactly(home)
+        assertThat(vm.uiState.value.callId).isEqualTo("c9")
+        assertThat(vm.uiState.value.dialing).isFalse()
+        engine("c9"); runCurrent()
+        send("""{"type":"ready","call_id":"c9","in_sample_rate":16000,"out_sample_rate":24000}""")
+        runCurrent()
+        assertThat(vm.uiState.value.connected).isTrue()
+    }
+
+    @Test
+    fun outgoingFailureStopsToneShowsErrorAndCloses() = runTest {
+        val tone = FakeRingback(); val started = mutableListOf<AnsweredCall>()
+        val vm = outVm(tone, started, mutableListOf()) { delay(500); throw BackendException(409, "busy") }
+        vm.initializeOutgoing()
+        runCurrent()
+        assertThat(tone.rings).isEqualTo(1)
+        advanceTimeBy(501)
+        assertThat(tone.stopped).isTrue()
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.DISCONNECTED)
+        assertThat(vm.uiState.value.endMessage).isEqualTo("Una chiamata è già in corso")
+        advanceTimeBy(2001)
+        assertThat(vm.uiState.value.finish).isTrue()
+        assertThat(started).isEmpty()
+    }
+
+    @Test
+    fun hangupWhileDialingDeclinesTheCall() = runTest {
+        val tone = FakeRingback(); val started = mutableListOf<AnsweredCall>(); val declined = mutableListOf<String>()
+        val placed = CompletableDeferred<AnsweredCall>()
+        val vm = outVm(tone, started, declined) { placed.await() }
+        vm.initializeOutgoing()
+        runCurrent()
+        vm.onEvent(ActiveCallUiEvent.EndCall)
+        runCurrent()
+        assertThat(tone.stopped).isTrue()
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.DISCONNECTED)
+        placed.complete(home)
+        runCurrent()
+        assertThat(declined).containsExactly("c9")
+        assertThat(started).isEmpty()
+    }
+
+    @Test
+    fun secondOutgoingInitIsIgnored() = runTest {
+        var placed = 0
+        val vm = outVm(FakeRingback(), mutableListOf(), mutableListOf()) { placed++; home }
+        vm.initializeOutgoing(); vm.initializeOutgoing()
+        advanceTimeBy(6001)
+        assertThat(placed).isEqualTo(1)
     }
 }

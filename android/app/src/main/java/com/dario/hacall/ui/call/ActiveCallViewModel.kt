@@ -9,13 +9,19 @@ import androidx.lifecycle.viewModelScope
 import com.dario.hacall.HACallApp
 import com.dario.hacall.audio.CallAudioEngine
 import com.dario.hacall.data.persona.computeSampleSize
+import com.dario.hacall.network.BackendApi
+import com.dario.hacall.network.BackendException
 import com.dario.hacall.network.ServerMsg
+import com.dario.hacall.network.backendErrorMessage
+import com.dario.hacall.network.sharedHttpClient
 import com.dario.hacall.service.AnsweredCall
+import com.dario.hacall.service.CallAudioService
 import com.dario.hacall.service.CallEngineHolder
 import com.dario.hacall.service.CallEvent
 import com.dario.hacall.service.CallState
 import com.dario.hacall.service.HACallConnectionManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +61,8 @@ data class ActiveCallUiState(
     val lines: List<CallLine> = emptyList(),
     val inProgress: CallLine? = null,
     val needsConfirmation: Boolean = false,
+    /** Outgoing call placed, ringback playing, audio not started yet. */
+    val dialing: Boolean = false,
     val endMessage: String? = null,
     /** The activity should close. */
     val finish: Boolean = false
@@ -77,6 +86,30 @@ fun endMessageFor(reason: String): String = when (reason) {
 }
 
 private const val AVATAR_PX = 256
+private const val RINGS = 2
+private const val RING_ON_MS = 1000
+private const val RING_CYCLE_MS = 3000L
+
+/** POST /api/calls/outgoing; a stale default voice profile is cleared and the server's used instead. */
+private suspend fun defaultPlaceCall(): AnsweredCall = withContext(Dispatchers.IO) {
+    val prefs = HACallApp.userPreferences
+    val settings = prefs.userSettingsFlow.first()
+    val api = BackendApi(settings.backendUrl, prefs.deviceKey, sharedHttpClient)
+    val r = try {
+        api.outgoingCall(null, settings.defaultVoiceProfile.ifBlank { null })
+    } catch (e: BackendException) {
+        if (e.code != 422 || e.detail != "unknown_voice_profile") throw e
+        prefs.updateDefaultVoiceProfile("")
+        api.outgoingCall(null, null)
+    }
+    AnsweredCall(r.callId, r.callToken, r.personaId.ifBlank { null }, r.title)
+}
+
+/** Same as an answered incoming call on the fallback path: no Telecom connection, the service owns the audio. */
+private fun defaultStartAudio(call: AnsweredCall) {
+    HACallConnectionManager.markAnswered(call)
+    CallAudioService.start(HACallApp.instance, call)
+}
 
 private suspend fun defaultLoadPersona(personaId: String?): PersonaView {
     val p = HACallApp.personaRepository.forCall(personaId)
@@ -110,7 +143,12 @@ class ActiveCallViewModel(
         HACallConnectionManager.getActiveConnection()?.callId == id ||
             HACallConnectionManager.callerFor(id) != null ||
             HACallConnectionManager.answeredCall.value?.callId == id
-    }
+    },
+    private val placeCall: suspend () -> AnsweredCall = ::defaultPlaceCall,
+    private val ringback: () -> Ringback = { ToneRingback() },
+    private val startAudio: (AnsweredCall) -> Unit = ::defaultStartAudio,
+    /** Frees the backend's call slot when Dario hangs up before the audio started. */
+    private val declineOutgoing: (String) -> Unit = { HACallConnectionManager.decline(it, "rejected") }
 ) : ViewModel() {
 
     private var callToken: String = ""
@@ -124,6 +162,7 @@ class ActiveCallViewModel(
     private var engineJob: Job? = null
     private var personaJob: Job? = null
     private var eventsJob: Job? = null
+    private var ringsJob: Job? = null
 
     /** Idempotent for the same callId; a different callId resets everything. */
     fun initializeCall(
@@ -156,6 +195,46 @@ class ActiveCallViewModel(
         if (!isIncoming) startEngineCollection()
         // An event emitted before collection started would be missed: check the state once.
         else if (!isRinging(id)) endCall("user")
+    }
+
+    /** Dario calls home: ringback while the call is created, then the audio starts like an answered call. */
+    fun initializeOutgoing() {
+        if (initialized) return
+        initialized = true
+        _uiState.value = ActiveCallUiState(title = "Chiama casa", dialing = true)
+        eventsJob = viewModelScope.launch { callEvents.collect { onCallEvent(it) } }
+        viewModelScope.launch {
+            ringsJob = launch {
+                val tone = ringback()
+                try {
+                    repeat(RINGS) { tone.ring(RING_ON_MS); delay(RING_CYCLE_MS) }
+                } finally {
+                    tone.stop()
+                }
+            }
+            val call = try {
+                placeCall()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                ringsJob?.cancel()
+                endCall("error", backendErrorMessage(e))
+                return@launch
+            }
+            ringsJob?.join()
+            // shortcut: if the screen closed first this never runs; the backend frees the slot after 120 s.
+            if (_uiState.value.callState == CallState.DISCONNECTED) {
+                declineOutgoing(call.callId)
+                return@launch
+            }
+            personaId = call.personaId
+            _uiState.update { it.copy(callId = call.callId, title = call.title.ifBlank { it.title }, dialing = false) }
+            personaJob = launch {
+                val p = try { loadPersona(call.personaId) } catch (e: Exception) { return@launch }
+                _uiState.update { it.copy(personaName = p.name, avatar = p.avatar) }
+            }
+            startEngineCollection()
+            startAudio(call)
+        }
     }
 
     private fun onCallEvent(e: CallEvent) {
@@ -208,7 +287,8 @@ class ActiveCallViewModel(
     private fun userEndCall() {
         val s = _uiState.value
         if (s.callState == CallState.DISCONNECTED) return
-        HACallConnectionManager.endActiveCall(appContext(), s.callId)
+        ringsJob?.cancel()
+        if (!s.dialing) HACallConnectionManager.endActiveCall(appContext(), s.callId)
         // The engine's ended/Disconnected normally finishes the screen; do it here too in case no engine runs.
         endCall("user")
     }
@@ -255,12 +335,12 @@ class ActiveCallViewModel(
         }
     }
 
-    private fun endCall(reason: String) {
+    private fun endCall(reason: String, message: String = endMessageFor(reason)) {
         val was = _uiState.value.callState
         if (was == CallState.DISCONNECTED) return
         timerJob?.cancel()
         _uiState.update {
-            it.copy(callState = CallState.DISCONNECTED, endMessage = endMessageFor(reason), needsConfirmation = false, inProgress = null)
+            it.copy(callState = CallState.DISCONNECTED, endMessage = message, needsConfirmation = false, inProgress = null)
         }
         viewModelScope.launch {
             if (was != CallState.RINGING) delay(closeDelayMs) // a ringing call has nothing to show
