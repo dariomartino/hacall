@@ -207,6 +207,15 @@ Leggila da Add-on → HA Voice Call → Log. Se non l'hai impostato tu in `pairi
 2. Associa l'app, poi dall'app avvia la **chiamata di prova** (internamente `POST /api/calls/test`). Il telefono squilla; rispondi e parla.
 3. Esito e trascrizione restano nello storico chiamate dell'app (`GET /api/calls`).
 
+## Chiamare casa
+
+Puoi anche essere tu a chiamare casa, senza aspettare una segnalazione:
+
+- nella schermata principale dell'app tocca **Chiama casa**;
+- oppure aggiungi alla schermata Home del telefono il widget **Chiama casa** (1x1, ridimensionabile) e toccalo.
+
+Si apre la schermata di chiamata, senti due squilli e poi risponde l'AI ("Ciao Dario, dimmi"), con il tono della persona predefinita. L'app usa `POST /api/calls/outgoing`: non parte nessuna notifica push e non c'è attesa di risposta. Se è già in corso un'altra chiamata ricevi un errore (409); se nessun profilo voce è utilizzabile l'errore è 503. Il widget funziona solo con l'app associata: altrimenti apre l'app. La chiamata compare nello storico come le altre, con titolo "Chiamata di Dario".
+
 ## Prova delle azioni (conferma vocale)
 
 Opzioni di esempio:

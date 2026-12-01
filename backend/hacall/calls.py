@@ -8,10 +8,10 @@ from collections.abc import Awaitable, Callable
 from fastapi import WebSocket
 
 from hacall.auth import consume_call_token, new_call_token
-from hacall.bot import Deps, run_call
+from hacall.bot import Deps, _fallback_for, run_call
 from hacall.push import incoming_call_payload
 from hacall.requests import CallRequest, Link
-from hacall.settings import get_profile
+from hacall.settings import get_profile, profile_problems
 from hacall.store import CallRecord
 from hacall.tools import AllowedAction, CallScope, check_actions
 
@@ -19,6 +19,12 @@ log = logging.getLogger(__name__)
 
 NO_ANSWER_TIMEOUT = 60.0
 CALL_TOKEN_TTL = 120.0
+# An outgoing call does not ring: the app connects at once. This only frees the slot if it never does.
+OUTGOING_CONNECT_TIMEOUT = CALL_TOKEN_TTL
+OUTGOING_TITLE = "Chiamata di Dario"
+OUTGOING_CONTEXT = ("Dario sta chiamando casa di sua iniziativa: non c'è nessuna segnalazione. "
+                    "Rispondi come l'assistente di casa che alza la cornetta (per esempio \"Ciao Dario, dimmi\") "
+                    "e chiedigli di cosa ha bisogno; non inventare un motivo della chiamata.")
 END_EVENT = "ha_voice_call_ended"
 # run_call end reason -> final call status
 FINAL_STATUS = {"completed": "completed", "user": "completed", "timeout": "completed",
@@ -53,25 +59,44 @@ class CallService:
                          allowed_actions: list[AllowedAction], persona_id: str | None,
                          voice_profile: str | None, level: str = "urgente",
                          request_ids: list[str] = [], links: list[Link] = []) -> str:
-        store, settings, pusher = self.deps.store, self.deps.settings, self.deps.pusher
-        if voice_profile and voice_profile not in {p.name for p in settings.voice_profiles}:
-            raise ValueError("unknown_voice_profile")
+        pusher = self.deps.pusher
         if pusher is None:
             raise RuntimeError("push_unavailable")
+        payload, tokens = await self._open(title, context, entities, allowed_actions, persona_id, voice_profile,
+                                           level, request_ids, links, self._timeout, push=True)
+        for bad in await pusher.send_incoming_call(tokens, payload):
+            await self.deps.store.drop_fcm_token(bad)
+        return payload["call_id"]
+
+    async def start_outgoing(self, persona_id: str | None, voice_profile: str | None) -> dict[str, str]:
+        """Dario calls home: no push, no ringing; the app opens /ws/call with the returned fields."""
+        payload, _ = await self._open(OUTGOING_TITLE, OUTGOING_CONTEXT, [], [], persona_id, voice_profile,
+                                      "normale", [], [], OUTGOING_CONNECT_TIMEOUT, push=False)
+        return {k: v for k, v in payload.items() if k != "type"}
+
+    async def _open(self, title: str, context: str, entities: list[str], allowed_actions: list[AllowedAction],
+                    persona_id: str | None, voice_profile: str | None, level: str, request_ids: list[str],
+                    links: list[Link], timeout: float, push: bool) -> tuple[dict[str, str], list[str]]:
+        """Create the ringing call record and claim the slot; returns the call payload and FCM tokens."""
+        store, settings = self.deps.store, self.deps.settings
+        if voice_profile and voice_profile not in {p.name for p in settings.voice_profiles}:
+            raise ValueError("unknown_voice_profile")
         if self._active:
             raise RuntimeError("busy")
         call_id = uuid.uuid4().hex
         self._active = call_id  # taken before any await: no second call can slip in
         try:
-            tokens = await store.fcm_tokens()
-            if not tokens:
+            tokens = await store.fcm_tokens() if push else []
+            if push and not tokens:
                 raise RuntimeError("no_device")
-            persona = (await store.get_persona(persona_id) if persona_id else None) \
-                or await store.default_persona()
+            persona = (await store.get_persona(persona_id) if persona_id else None)                 or await store.default_persona()
             try:
                 profile = get_profile(settings, voice_profile or (persona and persona.voice_profile))
             except KeyError:
                 profile = get_profile(settings, None)
+            # nobody rings to hear "ai_unavailable" later: an outgoing call fails up front
+            if not push and profile_problems(settings, profile) and _fallback_for(settings, profile) is None:
+                raise RuntimeError("ai_unavailable")
             token, token_hash = new_call_token()
             now = time.time()
             pid = persona.id if persona else None  # never store or push an unknown id
@@ -84,11 +109,8 @@ class CallService:
             raise
         self._scopes[call_id] = CallScope(entities=entities, allowed_actions=allowed_actions)
         self._request_ids[call_id] = list(request_ids)
-        self._timers[call_id] = asyncio.create_task(self._no_answer(call_id))
-        payload = incoming_call_payload(call_id, token, title, pid or "", level, int(now * 1000), links)
-        for bad in await pusher.send_incoming_call(tokens, payload):
-            await store.drop_fcm_token(bad)
-        return call_id
+        self._timers[call_id] = asyncio.create_task(self._no_answer(call_id, timeout))
+        return incoming_call_payload(call_id, token, title, pid or "", level, int(now * 1000), links), tokens
 
     async def add_to_call(self, call_id: str, request: CallRequest) -> bool:
         """Merge a new request into the ringing or active call; False if it is neither.
@@ -147,8 +169,8 @@ class CallService:
             await asyncio.shield(self._end(call_id, FINAL_STATUS.get(reason, "failed"), reason,
                                            voice_profile=call.voice_profile))
 
-    async def _no_answer(self, call_id: str) -> None:
-        await asyncio.sleep(self._timeout)
+    async def _no_answer(self, call_id: str, timeout: float) -> None:
+        await asyncio.sleep(timeout)
         if self._timers.pop(call_id, None) is not None:
             await self._end(call_id, "no_answer", "no_answer")
 

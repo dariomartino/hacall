@@ -216,6 +216,15 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
             raise HTTPException(503 if str(e) == "push_unavailable" else 409, str(e))
         return {"call_id": call_id}
 
+    @app.post("/api/calls/outgoing")
+    async def outgoing_call(body: TestCallBody, dev: Dev, request: Request):
+        try:
+            return await request.app.state.calls.start_outgoing(body.persona_id, body.voice_profile)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        except RuntimeError as e:
+            raise HTTPException(503 if str(e) == "ai_unavailable" else 409, str(e))
+
     @app.post("/api/calls/{call_id}/decline", status_code=204)
     async def decline(call_id: str, body: DeclineBody, dev: Dev, request: Request):
         if not await request.app.state.calls.decline(call_id, body.reason):

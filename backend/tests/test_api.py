@@ -714,3 +714,70 @@ def test_sentinel_entities_list_and_ignore(env):
                      headers=h).status_code == 404
         assert c.put("/api/sentinel/entities/light.ingresso/ignore", json={"ignored": True},
                      headers=h).status_code == 404  # no registry entry: HA cannot label it
+
+
+# --- outgoing call ("Chiama casa") ------------------------------------------
+
+def test_outgoing_requires_device_auth(env):
+    with client(env) as c:
+        assert c.post("/api/calls/outgoing", json={}).status_code == 401
+
+
+def test_outgoing_call_no_push_connects_and_is_listed(env):
+    prompts = []
+
+    def factory(profile, settings, prompt):
+        prompts.append(prompt)
+        return FakeRealtimeLLM(goodbye)
+
+    env.pusher, env.llm_factory = None, factory  # no push needed, nor an FCM token
+    with client(env) as c:
+        h = pair(c, fcm=None)
+        r = c.post("/api/calls/outgoing", json={}, headers=h)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert set(body) == {"call_id", "call_token", "title", "persona_id", "level", "ts"}
+        assert body["title"] == "Chiamata di Dario"
+        call = get_call(c, h, body["call_id"])
+        assert call["status"] == "ringing" and "di sua iniziativa" in call["context"]
+        with c.websocket_connect(f"/ws/call/{body['call_id']}?token={body['call_token']}") as ws:
+            msgs, _ = read_until_close(ws)
+            wait_status(c, h, body["call_id"], "completed")
+        assert msgs[0]["type"] == "ready"
+        assert "Chiamata di Dario" in prompts[0] and "di sua iniziativa" in prompts[0]
+        listed = c.get("/api/calls", headers=h).json()
+        assert [x["call_id"] for x in listed] == [body["call_id"]]
+
+
+def test_outgoing_sends_no_push(env):
+    with client(env) as c:
+        h = pair(c)
+        assert c.post("/api/calls/outgoing", json={}, headers=h).status_code == 200
+        assert env.pusher.sent == []
+
+
+def test_outgoing_busy_409(env):
+    with client(env) as c:
+        h = pair(c)
+        start(c, h, env)
+        r = c.post("/api/calls/outgoing", json={}, headers=h)
+        assert r.status_code == 409 and r.json() == {"detail": "busy"}
+
+
+def test_outgoing_unusable_profile_503(env):
+    with client(env) as c:
+        h = pair(c)
+        r = c.post("/api/calls/outgoing", json={"voice_profile": "gem"}, headers=h)
+        assert r.status_code == 503 and r.json() == {"detail": "ai_unavailable"}
+        assert c.get("/api/calls", headers=h).json() == []
+        assert c.post("/api/calls/outgoing", json={"voice_profile": "nope"}, headers=h).status_code == 422
+
+
+def test_outgoing_never_connected_frees_slot(env, monkeypatch):
+    from hacall import calls
+    monkeypatch.setattr(calls, "OUTGOING_CONNECT_TIMEOUT", 0.1)
+    with client(env) as c:
+        h = pair(c)
+        call_id = c.post("/api/calls/outgoing", json={}, headers=h).json()["call_id"]
+        wait_status(c, h, call_id, "no_answer")
+        assert c.post("/api/calls/outgoing", json={}, headers=h).status_code == 200
