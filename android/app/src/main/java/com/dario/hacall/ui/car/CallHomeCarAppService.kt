@@ -5,13 +5,13 @@ import androidx.car.app.CarAppService
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.validation.HostValidator
-import com.dario.hacall.BuildConfig
 
 /** Android Auto entry point: one "Chiama casa" screen. */
 class CallHomeCarAppService : CarAppService() {
+    // Always the allowlist: the debug APK is the one in daily use, and any app bound to this
+    // service could place a real call home. The DHU connects through Android Auto, which is listed.
     override fun createHostValidator(): HostValidator =
-        if (BuildConfig.DEBUG) HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
-        else HostValidator.Builder(applicationContext)
+        HostValidator.Builder(applicationContext)
             .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
             .build()
 
