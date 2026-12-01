@@ -92,6 +92,7 @@
         <activity
             android:name=".ui.call.ActiveCallActivity"
             android:exported="false"
+            android:autoRemoveFromRecents="true"
             android:launchMode="singleTop"
             android:showOnLockScreen="true"
             android:showWhenLocked="true"

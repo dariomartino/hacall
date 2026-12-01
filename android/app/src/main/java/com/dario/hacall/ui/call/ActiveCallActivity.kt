@@ -54,6 +54,17 @@ class ActiveCallActivity : ComponentActivity() {
             )
         }
 
+        // Recents or a restore after process death replays the launch intent: never dial twice.
+        // A config change keeps the ViewModel (lastNonConfigurationInstance), whose dial is idempotent.
+        if (intent.action == ACTION_OUTGOING_CALL && (
+                intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 ||
+                    savedInstanceState != null && lastNonConfigurationInstance == null)
+        ) {
+            startActivity(Intent(this, MainActivity::class.java))
+            finish()
+            return
+        }
+
         params = paramsOf(intent) ?: paramsOf(null)!!
         handleAnswer(intent)
 
