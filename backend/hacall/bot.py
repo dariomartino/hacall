@@ -91,8 +91,12 @@ def prompt_states(states: list[dict], settings: Settings, scope: CallScope,
     return picked[:PROMPT_ENTITIES_MAX]
 
 
+OUTGOING_TITLE = "Chiamata di Dario"  # title of a call Dario places from the app (calls.start_outgoing)
+
+
 def build_system_prompt(persona: Persona | None, title: str, context: str,
-                        states: list[dict], now: datetime) -> str:
+                        states: list[dict], now: datetime, outgoing: bool = False) -> str:
+    """outgoing: Dario called home, so the AI picks up instead of calling him."""
     tone = ("formale: dai del lei a Dario" if persona and persona.tone == "formale"
             else "informale: dai del tu a Dario")
     lines = []
@@ -101,15 +105,17 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
         lines.append(f"- {s['entity_id']} — {name or s['entity_id']} — {s['state']}")
     return "\n".join([
         (f"Sei {persona.ai_name}, l'assistente" if persona else "Sei l'assistente")
-        + " vocale di Home Assistant. Stai telefonando a Dario.",
+        + (" vocale di Home Assistant. Dario sta chiamando casa e tu rispondi al telefono." if outgoing
+           else " vocale di Home Assistant. Stai telefonando a Dario."),
         f"Tono {tone}.",
-        f"Motivo della chiamata: {title}.",
+        *([] if outgoing else [f"Motivo della chiamata: {title}."]),
         *([f"Contesto: {context}"] if context else []),
         f"Data e ora attuali: {now:%d/%m/%Y %H:%M}.",
         "Entità disponibili (entity_id — nome — stato); usa solo questi entity_id, non inventarne:",
         *(lines or ["- nessuno"]),
         "Istruzioni:",
-        "- Parla per prima: saluta e spiega subito il motivo della chiamata.",
+        ("- Parla per prima: rispondi come chi alza il telefono di casa, saluta Dario e chiedigli cosa gli serve."
+         if outgoing else "- Parla per prima: saluta e spiega subito il motivo della chiamata."),
         "- Parla in italiano, con frasi brevi e naturali.",
         "- Esegui un'azione solo quando Dario te la chiede esplicitamente. Se chiede solo informazioni, "
         "rispondi senza fare nulla. Puoi proporre un'azione, ma poi aspetta il suo sì.",
@@ -281,7 +287,8 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
     except KeyError:
         profile = get_profile(settings, None)
     states = prompt_states(deps.ha.all_states(), settings, scope, await deps.ha.exposed_entities())
-    prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now())
+    prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now(),
+                                 outgoing=call.title == OUTGOING_TITLE)
     fallback = _fallback_for(settings, profile)
     link = _Link()
     call.voice_profile = profile.name

@@ -1135,3 +1135,10 @@ def test_add_to_call_rejects_target_keys_in_data():
 
 def test_add_to_unknown_call_is_false():
     assert asyncio.run(CallService(SimpleNamespace()).add_to_call("nope", _request("x", "y"))) is False
+
+
+def test_system_prompt_outgoing_call_picks_up():
+    prompt = build_system_prompt(None, "Chiamata di Dario", "", [], datetime(2026, 12, 1, 9, 0), outgoing=True)
+    assert "Dario sta chiamando casa" in prompt
+    assert "Stai telefonando a Dario" not in prompt
+    assert "Motivo della chiamata" not in prompt

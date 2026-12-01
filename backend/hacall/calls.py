@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from fastapi import WebSocket
 
 from hacall.auth import consume_call_token, new_call_token
-from hacall.bot import Deps, _fallback_for, run_call
+from hacall.bot import OUTGOING_TITLE, Deps, _fallback_for, run_call
 from hacall.push import incoming_call_payload
 from hacall.requests import CallRequest, Link
 from hacall.settings import get_profile, profile_problems
@@ -21,7 +21,6 @@ NO_ANSWER_TIMEOUT = 60.0
 CALL_TOKEN_TTL = 120.0
 # An outgoing call does not ring: the app connects at once. This only frees the slot if it never does.
 OUTGOING_CONNECT_TIMEOUT = CALL_TOKEN_TTL
-OUTGOING_TITLE = "Chiamata di Dario"
 OUTGOING_CONTEXT = ("Dario sta chiamando casa di sua iniziativa: non c'è nessuna segnalazione. "
                     "Rispondi come l'assistente di casa che alza la cornetta (per esempio \"Ciao Dario, dimmi\") "
                     "e chiedigli di cosa ha bisogno; non inventare un motivo della chiamata.")

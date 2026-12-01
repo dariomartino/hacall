@@ -744,7 +744,7 @@ def test_outgoing_call_no_push_connects_and_is_listed(env):
             msgs, _ = read_until_close(ws)
             wait_status(c, h, body["call_id"], "completed")
         assert msgs[0]["type"] == "ready"
-        assert "Chiamata di Dario" in prompts[0] and "di sua iniziativa" in prompts[0]
+        assert "Dario sta chiamando casa" in prompts[0] and "di sua iniziativa" in prompts[0]
         listed = c.get("/api/calls", headers=h).json()
         assert [x["call_id"] for x in listed] == [body["call_id"]]
 
