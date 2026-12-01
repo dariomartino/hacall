@@ -10,7 +10,7 @@ from fastapi import WebSocket
 from hacall.auth import consume_call_token, new_call_token
 from hacall.bot import Deps, run_call
 from hacall.push import incoming_call_payload
-from hacall.requests import CallRequest
+from hacall.requests import CallRequest, Link
 from hacall.settings import get_profile
 from hacall.store import CallRecord
 from hacall.tools import AllowedAction, CallScope, check_actions
@@ -52,7 +52,7 @@ class CallService:
     async def start_call(self, title: str, context: str, entities: list[str],
                          allowed_actions: list[AllowedAction], persona_id: str | None,
                          voice_profile: str | None, level: str = "urgente",
-                         request_ids: list[str] = []) -> str:
+                         request_ids: list[str] = [], links: list[Link] = []) -> str:
         store, settings, pusher = self.deps.store, self.deps.settings, self.deps.pusher
         if voice_profile and voice_profile not in {p.name for p in settings.voice_profiles}:
             raise ValueError("unknown_voice_profile")
@@ -85,7 +85,7 @@ class CallService:
         self._scopes[call_id] = CallScope(entities=entities, allowed_actions=allowed_actions)
         self._request_ids[call_id] = list(request_ids)
         self._timers[call_id] = asyncio.create_task(self._no_answer(call_id))
-        payload = incoming_call_payload(call_id, token, title, pid or "", level, int(now * 1000))
+        payload = incoming_call_payload(call_id, token, title, pid or "", level, int(now * 1000), links)
         for bad in await pusher.send_incoming_call(tokens, payload):
             await store.drop_fcm_token(bad)
         return call_id

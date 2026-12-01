@@ -15,6 +15,18 @@ def test_payload_all_strings_and_keys():
     assert p["level"] == "2" and p["ts"] == "1234"
 
 
+def test_payloads_carry_links_as_json():
+    import json
+
+    from hacall.push import alert_payload
+    from hacall.requests import parse_request
+    r = parse_request({"title": "t", "links": [{"title": "Parla", "uri": "app://p"}]}, None, 1.0)
+    assert json.loads(alert_payload(r, False)["links"]) == [{"title": "Parla", "uri": "app://p"}]
+    assert "links" not in alert_payload(parse_request({"title": "t"}, None, 1.0), False)
+    p = incoming_call_payload("c1", "tok", "Ciao", "p1", 2, 1234, r.links)
+    assert json.loads(p["links"]) == [{"title": "Parla", "uri": "app://p"}]
+
+
 def _pusher(monkeypatch):
     monkeypatch.setattr(push.firebase_admin, "initialize_app", lambda cred, name=None: object())
     monkeypatch.setattr(push.credentials, "Certificate", lambda path: object())

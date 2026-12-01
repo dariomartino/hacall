@@ -7,6 +7,13 @@ from hacall.tools import TARGET_KEYS, AllowedAction
 
 LEVEL_RANK = {"info": 0, "normale": 1, "urgente": 2}
 MAX_TITLE, MAX_CONTEXT = 120, 2000
+MAX_LINKS, MAX_LINK_TITLE, MAX_LINK_URI = 2, 30, 500
+
+
+@dataclass
+class Link:
+    title: str
+    uri: str  # app://<package> or any scheme the phone can open
 
 
 @dataclass
@@ -26,6 +33,7 @@ class CallRequest:
     entities: list[str] = field(default_factory=list)
     allowed_actions: list[AllowedAction] = field(default_factory=list)
     resolved_when: list[Condition] = field(default_factory=list)
+    links: list[Link] = field(default_factory=list)
     voice_profile: str | None = None
     automation_id: str | None = None
     status: str = "new"
@@ -77,6 +85,16 @@ def _condition(c, i: int) -> Condition:
                      _str(c.get("state"), f"{f}.state", required=True))
 
 
+def _link(l, i: int) -> Link:
+    f = f"links[{i}]"
+    if not isinstance(l, dict):
+        raise ValueError(f"{f}: must be an object")
+    uri = _str(l.get("uri"), f"{f}.uri", MAX_LINK_URI, required=True)
+    if ":" not in uri:
+        raise ValueError(f"{f}.uri: must have a scheme, e.g. app://package or https://")
+    return Link(_str(l.get("title"), f"{f}.title", MAX_LINK_TITLE, required=True), uri)
+
+
 def parse_request(data: dict, automation_id: str | None, now: float) -> CallRequest:
     title = _str(data.get("title"), "title", MAX_TITLE, required=True)
     level = data.get("level", "normale")
@@ -87,10 +105,14 @@ def parse_request(data: dict, automation_id: str | None, now: float) -> CallRequ
         vp = _str(vp, "voice_profile")
     dedupe = data.get("dedupe_key")
     dedupe = _str(dedupe, "dedupe_key", required=True) if dedupe is not None else (automation_id or title)
+    links = _list(data.get("links", []), "links")
+    if len(links) > MAX_LINKS:
+        raise ValueError(f"links: at most {MAX_LINKS}")
     return CallRequest(
         id=uuid.uuid4().hex, title=title, context=_str(data.get("context", ""), "context", MAX_CONTEXT),
         level=level, dedupe_key=dedupe, created_at=now,
         entities=[_str(e, "entities", required=True).lower() for e in _list(data.get("entities", []), "entities")],
         allowed_actions=[_action(a, i) for i, a in enumerate(_list(data.get("allowed_actions", []), "allowed_actions"))],
         resolved_when=[_condition(c, i) for i, c in enumerate(_list(data.get("resolved_when", []), "resolved_when"))],
+        links=[_link(l, i) for i, l in enumerate(links)],
         voice_profile=vp or None, automation_id=automation_id)

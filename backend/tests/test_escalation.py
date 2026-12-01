@@ -72,13 +72,14 @@ class FakeCalls:
         self.esc = None
 
     async def start_call(self, title, context, entities, allowed_actions, persona_id, voice_profile,
-                         level="urgente", request_ids=()):
+                         level="urgente", request_ids=(), links=()):
         if self.busy or self._active:
             raise RuntimeError("busy")
         self._active = f"c{len(self.started) + 1}"
         self._timers[self._active] = None
         self.started.append(dict(title=title, context=context, entities=entities, allowed_actions=allowed_actions,
                                  voice_profile=voice_profile, level=level, request_ids=list(request_ids),
+                                 links=list(links),
                                  call_id=self._active))
         return self._active
 
@@ -229,6 +230,17 @@ async def test_same_dedupe_key_updates_open_escalation(env):
     assert len(e.calls.started) == 1 and e.calls.started[0]["context"] == "- Finestra: v4"
     # flapping while the call is up never starts a second escalation
     assert (await e.esc.submit({"title": "Finestra"}, "ctx")).id == r1.id
+
+
+async def test_links_replaced_on_dedupe_and_passed_to_call(env):
+    e = await env()
+    a, b = {"title": "A", "uri": "app://a"}, {"title": "B", "uri": "https://b"}
+    r1 = await e.esc.submit({"title": "Porta", "links": [a]}, "ctx")
+    assert '"app://a"' in e.pusher.data[-1][1]["links"]
+    r = await e.esc.submit({"title": "Porta", "links": [b]}, "ctx")
+    assert r.id == r1.id and [l.uri for l in (await e.store.get_request(r1.id)).links] == ["https://b"]
+    await wait_for(lambda: e.calls.started)
+    assert [l.uri for l in e.calls.started[0]["links"]] == ["https://b"]
 
 
 async def test_upgrade_to_urgente_escalates_now(env):

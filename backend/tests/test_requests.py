@@ -46,3 +46,25 @@ def test_parse_request_rejects_unhashable_level():
     for bad in ([], {}, ["urgente"]):
         with pytest.raises(ValueError, match="^level"):
             parse_request({"title": "t", "level": bad}, None, 1.0)
+
+
+def test_parse_request_links():
+    r = parse_request({"title": "t", "links": [{"title": " Parla ", "uri": "app://com.oceanwing.battery.cam"},
+                                               {"title": "Web", "uri": "https://x.y"}]}, None, 1.0)
+    assert [(l.title, l.uri) for l in r.links] == [("Parla", "app://com.oceanwing.battery.cam"), ("Web", "https://x.y")]
+    assert parse_request({"title": "t"}, None, 1.0).links == []
+
+
+@pytest.mark.parametrize("links, field", [
+    ("x", "^links"),
+    ([{"title": "a", "uri": "b:c"}] * 3, "^links"),
+    ([{"uri": "b:c"}], r"^links\[0\]\.title"),
+    ([{"title": "a"}], r"^links\[0\]\.uri"),
+    ([{"title": "x" * 31, "uri": "b:c"}], r"^links\[0\]\.title"),
+    ([{"title": "a", "uri": "b:" + "c" * 499}], r"^links\[0\]\.uri"),
+    ([{"title": "a", "uri": "nocolon"}], r"^links\[0\]\.uri"),
+    (["x"], r"^links\[0\]"),
+])
+def test_parse_request_rejects_bad_links(links, field):
+    with pytest.raises(ValueError, match=field):
+        parse_request({"title": "t", "links": links}, None, 1.0)

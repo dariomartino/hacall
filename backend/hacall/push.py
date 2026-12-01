@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 from typing import Protocol
@@ -22,7 +23,12 @@ class Pusher(Protocol):
         ...
 
 
-def incoming_call_payload(call_id, call_token, title, persona_id, level, now_ms) -> dict[str, str]:
+def _links(links) -> dict[str, str]:
+    """Optional `links` field: JSON list of {title, uri}, omitted when empty."""
+    return {"links": json.dumps([{"title": l.title, "uri": l.uri} for l in links])} if links else {}
+
+
+def incoming_call_payload(call_id, call_token, title, persona_id, level, now_ms, links=()) -> dict[str, str]:
     return {
         "type": "incoming_call",
         "call_id": str(call_id),
@@ -31,12 +37,13 @@ def incoming_call_payload(call_id, call_token, title, persona_id, level, now_ms)
         "persona_id": str(persona_id),
         "level": str(level),
         "ts": str(now_ms),
+        **_links(links),
     }
 
 
 def alert_payload(req, can_handle: bool) -> dict[str, str]:
     return {"type": "alert", "request_id": req.id, "title": req.title, "context": req.context[:500],
-            "level": req.level, "can_handle": "1" if can_handle else "0"}
+            "level": req.level, "can_handle": "1" if can_handle else "0", **_links(req.links)}
 
 
 def alert_cancel_payload(request_id) -> dict[str, str]:

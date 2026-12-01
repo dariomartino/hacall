@@ -136,3 +136,29 @@ async def test_store_request_roundtrip_and_open_requests(store):
     await store.add_suppression("k")
     await store.add_suppression("k")
     assert await store.is_suppressed("k")
+
+async def test_store_v2_db_migrates_to_v3_keeping_requests(tmp_path):
+    import aiosqlite
+
+    from hacall.store import SCHEMA, SCHEMA_V2
+    p = tmp_path / "db.sqlite"
+    db = await aiosqlite.connect(p)
+    await db.executescript(SCHEMA + SCHEMA_V2 + "PRAGMA user_version = 2;")
+    await db.execute("INSERT INTO requests (id, title, context, level, dedupe_key, created_at, entities, "
+                     "allowed_actions, resolved_when, status) VALUES ('r1', 't', '', 'info', 'k', 1.0, '[]', "
+                     "'[]', '[]', 'info_sent')")
+    await db.commit()
+    await db.close()
+    s = await Store.open(p)
+    assert (await s.get_request("r1")).links == []
+    await s.close()
+
+
+async def test_store_request_links_roundtrip(store):
+    from hacall.requests import parse_request
+    r = parse_request({"title": "t", "links": [{"title": "Parla", "uri": "app://p"}]}, None, 1.0)
+    await store.add_request(r)
+    assert await store.get_request(r.id) == r
+    r2 = parse_request({"title": "t", "links": [{"title": "B", "uri": "https://b"}]}, None, 1.0)
+    await store.update_request(r.id, links=r2.links)
+    assert (await store.get_request(r.id)).links == r2.links

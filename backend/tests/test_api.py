@@ -539,6 +539,15 @@ def test_respond_api_errors(env):
         assert r.status_code == 200 and r.json() == {"status": "info_sent"}
 
 
+def test_escalated_call_push_carries_links(env):
+    with client(env) as c:
+        pair(c)
+        c.portal.call(c.app.state.escalation.submit, {"title": "Campanello", "level": "urgente",
+                                                      "links": [{"title": "Parla", "uri": "app://p"}]}, None)
+        wait_until(lambda: env.pusher.sent, "incoming call push")
+        assert json.loads(env.pusher.sent[-1][1]["links"]) == [{"title": "Parla", "uri": "app://p"}]
+
+
 def test_requests_list_api(env):
     with client(env) as c:
         h = pair(c)

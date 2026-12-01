@@ -10,7 +10,7 @@ from typing import Literal
 from hacall.bot import Deps
 from hacall.calls import CallService
 from hacall.push import alert_cancel_payload, alert_payload, missed_payload, result_payload
-from hacall.requests import LEVEL_RANK, CallRequest, parse_request
+from hacall.requests import LEVEL_RANK, MAX_LINKS, CallRequest, parse_request
 from hacall.tools import FORBIDDEN_DOMAINS
 
 log = logging.getLogger(__name__)
@@ -107,7 +107,7 @@ class Escalation:
             old = next((o for o in self._reqs.values() if o.dedupe_key == r.dedupe_key), None)
             if old:
                 upgrade = LEVEL_RANK[r.level] > LEVEL_RANK[old.level]
-                await self._save(old, context=r.context, level=r.level if upgrade else old.level)
+                await self._save(old, context=r.context, links=r.links, level=r.level if upgrade else old.level)
                 if upgrade:
                     await self._push(alert_payload(old, bool(eligible_actions(old, self.deps.settings))))
                     if old.level == "urgente" and old.status != "calling":
@@ -258,15 +258,17 @@ class Escalation:
             await self._call(batch, urgent)
 
     async def _call(self, batch: list[CallRequest], urgent: bool) -> None:
-        entities, actions = [], []
+        entities, actions, links = [], [], []
         for r in batch:
             entities += [e for e in r.entities if e not in entities]
             actions += [a for a in r.allowed_actions if a not in actions]
+            links += [l for l in r.links if l not in links]
         title = batch[0].title if len(batch) == 1 else f"{len(batch)} segnalazioni"
         context = "\n".join(f"- {r.title}: {r.context}" for r in batch)
         vp = next((r.voice_profile for r in batch if r.voice_profile), None)
         args = dict(title=title, context=context, entities=entities, allowed_actions=actions, persona_id=None,
-                    level="urgente" if urgent else "normale", request_ids=[r.id for r in batch])
+                    level="urgente" if urgent else "normale", request_ids=[r.id for r in batch],
+                    links=links[:MAX_LINKS])
         try:
             try:
                 call_id = await self.calls.start_call(voice_profile=vp, **args)

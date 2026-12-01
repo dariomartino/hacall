@@ -6,10 +6,10 @@ from typing import Literal
 
 import aiosqlite
 
-from hacall.requests import CallRequest, Condition
+from hacall.requests import CallRequest, Condition, Link
 from hacall.tools import AllowedAction
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
   fcm_token TEXT UNIQUE);
@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, title TEXT NOT NULL, c
   status TEXT NOT NULL, notified_at REAL, call_id TEXT, outcome TEXT);
 CREATE TABLE IF NOT EXISTS suppressions (dedupe_key TEXT PRIMARY KEY, created_at REAL NOT NULL);
 """
+SCHEMA_V3 = "ALTER TABLE requests ADD COLUMN links TEXT NOT NULL DEFAULT '[]';"
 
 
 @dataclass
@@ -87,7 +88,7 @@ class ActionLine:
 _CALL_FIELDS = [f.name for f in fields(CallRecord)]
 _UPDATABLE = set(_CALL_FIELDS) - {"call_id"}
 _REQ_FIELDS = [f.name for f in fields(CallRequest)]
-_REQ_JSON = {"entities", "allowed_actions", "resolved_when"}
+_REQ_JSON = {"entities", "allowed_actions", "resolved_when", "links"}
 _REQ_UPDATABLE = set(_REQ_FIELDS) - {"id"}
 
 
@@ -99,6 +100,7 @@ def _request(r) -> CallRequest:
     d = {k: json.loads(v) if k in _REQ_JSON else v for k, v in dict(r).items()}
     d["allowed_actions"] = [AllowedAction(**a) for a in d["allowed_actions"]]
     d["resolved_when"] = [Condition(**c) for c in d["resolved_when"]]
+    d["links"] = [Link(**l) for l in d["links"]]
     return CallRequest(**d)
 
 
@@ -116,10 +118,9 @@ class Store:
         db = await aiosqlite.connect(path)
         self = cls(db)
         version = (await (await db.execute("PRAGMA user_version")).fetchone())[0]
-        if version == 0:
-            await db.executescript(SCHEMA + SCHEMA_V2 + f"PRAGMA user_version = {SCHEMA_VERSION};")
-        elif version == 1:
-            await db.executescript(SCHEMA_V2 + f"PRAGMA user_version = {SCHEMA_VERSION};")
+        if version < SCHEMA_VERSION:
+            steps = (SCHEMA, SCHEMA_V2, SCHEMA_V3)[version:]
+            await db.executescript("".join(steps) + f"PRAGMA user_version = {SCHEMA_VERSION};")
         await db.commit()
         return self
 
