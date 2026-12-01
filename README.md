@@ -280,7 +280,7 @@ Campi di `event_data`:
 | `allowed_actions` | Lista di `{service, entity_id, data?, auto_ok?}`: azioni consentite in più per questa richiesta. `auto_ok: true` le rende eseguibili dal pulsante "Gestisci tu" |
 | `resolved_when` | Lista di `{entity_id, state}`: quando **tutte** valgono la richiesta si risolve da sola (notifica rimossa, chiamata in attesa annullata; una chiamata già in corso non viene toccata) |
 | `voice_profile` | Profilo voce per la chiamata (facoltativo) |
-| `links` | Fino a 2 pulsanti `{title, uri}` sulla notifica e sulla chiamata in arrivo. `title` max 30 caratteri; `uri` max 500: `app://<pacchetto>` apre quell'app, altrimenti un indirizzo con schema (`https://...`, `intent:...`). Toccarli non risponde né rifiuta la chiamata. Android mostra al massimo 3 pulsanti: quelli dell'app hanno la precedenza |
+| `links` | Fino a 2 pulsanti `{title, uri}` sulla notifica e sulla chiamata in arrivo. `title` max 30 caratteri; `uri` max 500: `app://<pacchetto>` apre quell'app, altrimenti un indirizzo con schema (`https://...`; non `file:` o `content:`). Toccarli non risponde né rifiuta la chiamata. Android mostra al massimo 3 pulsanti: quelli dell'app hanno la precedenza |
 | `dedupe_key` | Default: l'entità dell'automazione, altrimenti `title`. Con una richiesta già aperta con la stessa chiave non ne parte un'altra: aggiorna il contesto e i `links` e tiene il livello più alto |
 
 Un payload non valido non genera né notifica né chiamata: nel log dell'add-on c'è un WARNING con il campo sbagliato.

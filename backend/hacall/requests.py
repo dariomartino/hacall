@@ -92,6 +92,8 @@ def _link(l, i: int) -> Link:
     uri = _str(l.get("uri"), f"{f}.uri", MAX_LINK_URI, required=True)
     if ":" not in uri:
         raise ValueError(f"{f}.uri: must have a scheme, e.g. app://package or https://")
+    if uri.lower().startswith(("file:", "content:")):  # Android refuses to hand local files to another app
+        raise ValueError(f"{f}.uri: file: and content: are not allowed")
     return Link(_str(l.get("title"), f"{f}.title", MAX_LINK_TITLE, required=True), uri)
 
 

@@ -63,6 +63,8 @@ def test_parse_request_links():
     ([{"title": "x" * 31, "uri": "b:c"}], r"^links\[0\]\.title"),
     ([{"title": "a", "uri": "b:" + "c" * 499}], r"^links\[0\]\.uri"),
     ([{"title": "a", "uri": "nocolon"}], r"^links\[0\]\.uri"),
+    ([{"title": "a", "uri": "file:///sdcard/x.jpg"}], r"^links\[0\]\.uri"),
+    ([{"title": "a", "uri": "CONTENT://x/y"}], r"^links\[0\]\.uri"),
     (["x"], r"^links\[0\]"),
 ])
 def test_parse_request_rejects_bad_links(links, field):

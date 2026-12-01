@@ -120,7 +120,8 @@ class Store:
         version = (await (await db.execute("PRAGMA user_version")).fetchone())[0]
         if version < SCHEMA_VERSION:
             steps = (SCHEMA, SCHEMA_V2, SCHEMA_V3)[version:]
-            await db.executescript("".join(steps) + f"PRAGMA user_version = {SCHEMA_VERSION};")
+            # one transaction: a crash mid-migration must not leave new columns with the old version
+            await db.executescript("BEGIN;" + "".join(steps) + f"PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
         await db.commit()
         return self
 

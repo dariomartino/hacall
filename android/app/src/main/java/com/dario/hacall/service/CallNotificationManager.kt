@@ -116,13 +116,19 @@ class CallNotificationManager private constructor(private val context: Context) 
     }
 
     /** Opens the link directly (no receiver): a tap never answers, declines or responds. Null if its app is missing. */
-    private fun linkAction(key: String, index: Int, link: Link): NotificationCompat.Action? {
-        val intent = linkIntent(context, link) ?: return null
-        val pi = PendingIntent.getActivity(
-            context, (key + "_link" + index).hashCode(), intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Action.Builder(0, link.title, pi).build()
+    private fun linkAction(key: String, index: Int, link: Link): NotificationCompat.Action? = try {
+        val intent = linkIntent(context, link)
+        intent?.let {
+            val pi = PendingIntent.getActivity(
+                context, (key + "_link" + index).hashCode(), it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            NotificationCompat.Action.Builder(0, link.title, pi).build()
+        }
+    } catch (e: Exception) {
+        // A bad link (e.g. file:// -> FileUriExposedException) must never block the alert or the ringing call.
+        Log.w("CallNotificationManager", "link skipped: ${e.javaClass.simpleName}")
+        null
     }
 
     /** Links go after the existing actions: Android shows at most 3, so they only fill free slots. */
