@@ -115,6 +115,21 @@ class CallNotificationManager private constructor(private val context: Context) 
         return NotificationCompat.Action.Builder(0, label, pi).build()
     }
 
+    /** Opens the link directly (no receiver): a tap never answers, declines or responds. Null if its app is missing. */
+    private fun linkAction(key: String, index: Int, link: Link): NotificationCompat.Action? {
+        val intent = linkIntent(context, link) ?: return null
+        val pi = PendingIntent.getActivity(
+            context, (key + "_link" + index).hashCode(), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Action.Builder(0, link.title, pi).build()
+    }
+
+    /** Links go after the existing actions: Android shows at most 3, so they only fill free slots. */
+    private fun NotificationCompat.Builder.addLinks(key: String, links: List<Link>) = apply {
+        links.forEachIndexed { i, link -> linkAction(key, i, link)?.let(::addAction) }
+    }
+
     /** Alert with Chiamami/Ignora/(Gestisci tu)/Non segnalare più; later result/missed/cancel reuse the same id. */
     fun showAlert(alert: Alert) {
         val suppress = PendingIntent.getActivity(
@@ -137,6 +152,7 @@ class CallNotificationManager private constructor(private val context: Context) 
             .addAction(requestAction(alert.requestId, "ignore", "Ignora"))
         if (alert.canHandle) builder.addAction(requestAction(alert.requestId, "handle", "Gestisci tu"))
         builder.addAction(NotificationCompat.Action.Builder(0, "Non segnalare più", suppress).build())
+        builder.addLinks(alert.requestId, alert.links)
         notificationManager?.notify(requestNotificationId(alert.requestId), builder.build())
     }
 
@@ -253,6 +269,7 @@ class CallNotificationManager private constructor(private val context: Context) 
             .setAutoCancel(false)
             .setTimeoutAfter(timeoutMs)
             .setFullScreenIntent(fullScreenPendingIntent, true)
+            .addLinks(callId, call.links)
             .build()
 
         notificationManager?.notify(incomingNotificationId(callId), notification)

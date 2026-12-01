@@ -31,6 +31,7 @@ class HACallConnection(
     var personaId: String? = null
     var level: String = ""
     var ts: Long = System.currentTimeMillis()
+    var links: List<Link> = emptyList()
 
     constructor(callId: String, ruleTitle: String, isIncoming: Boolean = true) : this(null, isIncoming) {
         this.callId = callId
@@ -73,7 +74,7 @@ class HACallConnection(
     override fun onShowIncomingCallUi() {
         context?.let {
             CallNotificationManager.getInstance(it).showIncomingCallNotification(
-                IncomingCall(callId, callToken, title, personaId, level, ts),
+                IncomingCall(callId, callToken, title, personaId, level, ts, links),
                 HACallConnectionManager.callerFor(callId)
             )
         }

@@ -22,6 +22,7 @@ class HACallConnectionService : ConnectionService() {
         const val EXTRA_LEVEL = "level"
         const val EXTRA_CALLER_NAME = "caller_name"
         const val EXTRA_TS = "ts"
+        const val EXTRA_LINKS = "links"
 
         fun getPhoneAccountHandle(context: Context): PhoneAccountHandle {
             return PhoneAccountHandle(
@@ -66,6 +67,7 @@ class HACallConnectionService : ConnectionService() {
             this.personaId = extras.getString(EXTRA_PERSONA_ID)
             this.level = extras.getString(EXTRA_LEVEL).orEmpty()
             this.ts = extras.getLong(EXTRA_TS, System.currentTimeMillis())
+            this.links = parseLinks(extras.getString(EXTRA_LINKS))
 
             setAddress(Uri.fromParts(PhoneAccount.SCHEME_SIP, "assistant@homeassistant.local", null), TelecomManager.PRESENTATION_ALLOWED)
             setCallerDisplayName(extras.getString(EXTRA_CALLER_NAME) ?: title, TelecomManager.PRESENTATION_ALLOWED)

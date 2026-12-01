@@ -32,7 +32,8 @@ data class IncomingCall(
     val title: String,
     val personaId: String?,
     val level: String,
-    val ts: Long
+    val ts: Long,
+    val links: List<Link> = emptyList()
 ) {
     override fun toString() = "IncomingCall(callId=$callId, callToken=***, title=$title, personaId=$personaId, level=$level, ts=$ts)"
 }
@@ -70,7 +71,8 @@ fun parseIncomingCall(data: Map<String, String>, now: Long, seen: RecentCallIds)
         title = data["title"]?.takeIf { it.isNotBlank() } ?: "Home Assistant",
         personaId = data["persona_id"]?.takeIf { it.isNotBlank() },
         level = data["level"].orEmpty(),
-        ts = ts
+        ts = ts,
+        links = parseLinks(data["links"])
     )
 }
 
@@ -132,7 +134,7 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
         try {
             val caller = resolveCaller(call)
             HACallConnectionManager.pendingCaller = caller
-            if (!canPostRingingUi(call, caller)) return
+            if (!canPostRingingUi(call, caller, remoteMessage.data["links"])) return
             CallNotificationManager.getInstance(applicationContext).showIncomingCallNotification(call, caller)
         } finally {
             if (wakeLock?.isHeld == true) wakeLock.release()
@@ -140,7 +142,7 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     /** Hands the call to Telecom; false means it did and Telecom owns the ringing UI. */
-    private fun canPostRingingUi(call: IncomingCall, caller: CallerInfo): Boolean {
+    private fun canPostRingingUi(call: IncomingCall, caller: CallerInfo, linksJson: String?): Boolean {
         if (Build.VERSION.SDK_INT >= 34) {
             val nm = getSystemService(NotificationManager::class.java)
             if (nm?.canUseFullScreenIntent() == false) Log.w(TAG, "USE_FULL_SCREEN_INTENT not granted: ringing UI may not show on lock screen")
@@ -159,6 +161,7 @@ class HAFirebaseMessagingService : FirebaseMessagingService() {
                 putString(HACallConnectionService.EXTRA_LEVEL, call.level)
                 putString(HACallConnectionService.EXTRA_CALLER_NAME, caller.name)
                 putLong(HACallConnectionService.EXTRA_TS, call.ts)
+                putString(HACallConnectionService.EXTRA_LINKS, linksJson)
                 putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
             }
             telecomManager.addNewIncomingCall(handle, extras)

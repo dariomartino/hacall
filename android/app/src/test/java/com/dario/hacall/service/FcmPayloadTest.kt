@@ -35,6 +35,12 @@ class FcmPayloadTest {
     }
 
     @Test
+    fun linksParsed() {
+        val call = parseIncomingCall(payload("links" to """[{"title":"Parla","uri":"app://p"}]"""), now, RecentCallIds())
+        assertThat(call?.links).containsExactly(Link("Parla", "app://p"))
+    }
+
+    @Test
     fun blankPersonaIdIsNull() {
         val call = parseIncomingCall(payload("persona_id" to ""), now, RecentCallIds())
         assertThat(call?.personaId).isNull()
