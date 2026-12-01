@@ -43,6 +43,7 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
 - 0.6.1 (Sentinel smarter: triage timeout fix, ignore label + app screen, triage sees automations, call AI acts only on explicit request) is live since 2026-11-29 (app reinstalled). Watch "triage discarded" log lines: triage really runs for the first time.
 - Still to test live: rule creation from the app (Phase 4), Sentinel "Non segnalare più", window-open-with-climate, away and door-at-night detectors.
 - Phase 6 (optional, last in the spec §9): WebRTC/UDP vs WebSocket latency test on 4G. ON HOLD since 2026-11-26; Dario may restart it the week of 2026-11-30. Don't start it unasked; when asked, write its plan in `docs/superpowers/plans/` first.
+- 0.7.0 live since 2026-12-01: optional `links` on call requests (buttons on the incoming-call notification; the doorbell automation uses `app://com.oceanwing.battery.cam`). Eufy Security integration installed; automations/dashboards use the Eufy cameras (`camera.*_*`), while the Hup app keeps the generic ones on purpose.
 - Weekly cap effectively off: add-on option `sentinel_max_calls_per_week` set to 1000 on 2026-11-29 at Dario's request (`0` would make every normal alert info-only).
 - Open follow-ups and accepted rulings: `docs/superpowers/plans/followups.md`.
 - Dropped on 2026-11-26: publishing an English, de-personalized fork (too much effort; Firebase setup per user is the hard part).
