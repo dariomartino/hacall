@@ -216,6 +216,26 @@ Puoi anche essere tu a chiamare casa, senza aspettare una segnalazione:
 
 Si apre la schermata di chiamata, senti due squilli e poi risponde l'AI ("Ciao Dario, dimmi"), con il tono della persona predefinita. L'app usa `POST /api/calls/outgoing`: non parte nessuna notifica push e non c'è attesa di risposta. Se è già in corso un'altra chiamata ricevi un errore (409); se nessun profilo voce è utilizzabile l'errore è 503. Il widget funziona solo con l'app associata: altrimenti apre l'app. La chiamata compare nello storico come le altre, con titolo "Chiamata di Dario".
 
+## Android Auto
+
+In auto, con il telefono collegato ad Android Auto:
+
+- l'icona **Chiama casa** compare tra le app di Android Auto. Toccala e poi tocca **Chiama casa**: la chiamata parte come dal telefono (squilli, poi l'AI), anche con il telefono bloccato in tasca. Durante la chiamata la schermata mostra lo stato e il pulsante **Riattacca**;
+- quando casa ti chiama, la chiamata compare sul display dell'auto con Rispondi/Rifiuta;
+- audio e microfono passano dall'auto, sia per le chiamate in arrivo sia per quelle che fai tu.
+
+Fuori dall'auto non cambia niente: le chiamate usano il percorso di sempre.
+
+L'app non arriva dal Play Store, quindi Android Auto va preparato una volta:
+
+1. Sul telefono apri Impostazioni → App → Android Auto → **Impostazioni aggiuntive nell'app**.
+2. In fondo tocca **Versione e info sulle autorizzazioni** 10 volte, poi conferma **OK**: si attiva la modalità sviluppatore.
+3. Dal menu ⋮ in alto a destra apri **Impostazioni sviluppatore** e attiva **Origini sconosciute**.
+4. Scollega e ricollega il telefono all'auto. In Android Auto → **Personalizza Avvio app** controlla che **Chiama casa** sia visibile.
+5. Concedi il **Microfono** all'app (vedi sopra). Il permesso **Dispositivi nelle vicinanze** (Bluetooth) è facoltativo: serve solo a mostrare il nome dell'auto tra le uscite audio.
+
+Limite noto: secondo la documentazione Google, "Origini sconosciute" vale per app multimediali e di messaggistica, ma **non** per le app costruite con la Car App Library come questa. Se l'icona non compare nell'auto vera, l'unica strada documentata è pubblicare l'app su un canale di **test interno** del Play Console. Sul Desktop Head Unit (DHU) di Android Studio, con "Origini sconosciute" attivo, si può provare comunque. Le chiamate in arrivo e l'audio in auto non dipendono dall'icona.
+
 ## Prova delle azioni (conferma vocale)
 
 Opzioni di esempio:
