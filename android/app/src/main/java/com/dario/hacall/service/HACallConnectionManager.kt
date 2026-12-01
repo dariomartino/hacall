@@ -63,7 +63,8 @@ object HACallConnectionManager {
     // shortcut: one ringing call at a time, the next push overwrites it.
     @Volatile var pendingCaller: CallerInfo? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Process-level: work that must finish after a screen is gone (e.g. declining a call). */
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient by lazy { OkHttpClient() }
 
     fun setActiveConnection(connection: HACallConnection?) {

@@ -1,6 +1,7 @@
 package com.dario.hacall.service
 
 import android.Manifest
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -23,7 +24,9 @@ import com.dario.hacall.audio.AudioRecorder
 import com.dario.hacall.audio.AudioTrackPlayer
 import com.dario.hacall.audio.CallAudioEngine
 import com.dario.hacall.network.WebSocketCallClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -34,6 +37,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The engine of the call in progress, for the in-call UI (A4). */
 object CallEngineHolder {
@@ -100,6 +104,7 @@ class CallAudioService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var engine: CallAudioEngine? = null
+    private var dialJob: Job? = null
     private var callId: String? = null
     private var savedAudioMode: Int? = null
     private var focusRequest: AudioFocusRequest? = null
@@ -109,8 +114,9 @@ class CallAudioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (engine != null) return START_NOT_STICKY
-        val call = HACallConnectionManager.answeredCall.value
+        if (engine != null || dialJob != null) return START_NOT_STICKY
+        val dial = if (intent?.action == ACTION_DIAL) pendingDial else null
+        val call = if (intent?.action == ACTION_DIAL) null else HACallConnectionManager.answeredCall.value
         try {
             ServiceCompat.startForeground(
                 this,
@@ -122,13 +128,41 @@ class CallAudioService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "startForeground failed", e)
             call?.let { endCall(this, it.callId, "error") }
+            if (dial != null && pendingDial === dial) pendingDial = null // dialed() reports the failure
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (dial != null) {
+            dialJob = scope.launch {
+                val placed = withTimeoutOrNull(DIAL_TIMEOUT_MS) { dial.await() }
+                withContext(Dispatchers.Main) {
+                    if (placed != null) {
+                        // The dialing notification had no call: its hang-up action must name this one.
+                        getSystemService(NotificationManager::class.java)?.notify(
+                            CallNotificationManager.NOTIFICATION_ID_ACTIVE,
+                            CallNotificationManager.getInstance(this@CallAudioService)
+                                .buildActiveCallNotification(placed.callId, placed.title)
+                        )
+                        begin(placed)
+                        // Audio never started (focus refused): free the backend slot now, not after its timeout.
+                        if (engine == null) HACallConnectionManager.decline(placed.callId, "rejected")
+                    } else {
+                        if (pendingDial === dial) pendingDial = null
+                        stopSelf()
+                    }
+                }
+            }
             return START_NOT_STICKY
         }
         if (call == null) {
             stopSelf()
             return START_NOT_STICKY
         }
+        begin(call)
+        return START_NOT_STICKY
+    }
+
+    private fun begin(call: AnsweredCall) {
         callId = call.callId
 
         connection = HACallConnectionManager.activeConnection.value?.takeIf { it.callId == call.callId }
@@ -158,7 +192,7 @@ class CallAudioService : Service() {
                 Log.w(TAG, "audio focus refused ($result): ending call ${call.callId}")
                 endCall(this, call.callId, "error", null)
                 stopSelf()
-                return START_NOT_STICKY
+                return
             }
         }
 
@@ -186,7 +220,6 @@ class CallAudioService : Service() {
                 stopSelf()
             }
         }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -210,15 +243,48 @@ class CallAudioService : Service() {
 
     companion object {
         private const val TAG = "CallAudioService"
+        private const val ACTION_DIAL = "com.dario.hacall.ACTION_DIAL"
+        private const val DIAL_TIMEOUT_MS = 60_000L
+
+        // The outgoing call the dialing service waits for; null when no dialing service is running.
+        @Volatile private var pendingDial: CompletableDeferred<AnsweredCall?>? = null
+
+        /**
+         * Starts the service for an outgoing call while its screen is visible: a microphone
+         * foreground service cannot start from the background, and the ringback may outlast the screen.
+         */
+        fun startDialing(context: Context) {
+            if (!micGranted(context)) return // dialed() then fails and the outgoing call ends with an error
+            val d = CompletableDeferred<AnsweredCall?>()
+            pendingDial = d
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, CallAudioService::class.java).setAction(ACTION_DIAL))
+            } catch (e: Exception) {
+                Log.e(TAG, "cannot start call audio service for dialing", e)
+                if (pendingDial === d) pendingDial = null
+            }
+        }
+
+        /** Hands the placed call (null: abandoned) to the dialing service; false if none is running. */
+        fun dialed(call: AnsweredCall?): Boolean {
+            val d = pendingDial ?: return false
+            pendingDial = null
+            return d.complete(call)
+        }
+
+        private fun micGranted(context: Context): Boolean {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED
+            ) return true
+            // Asking for it at app start is Settings/Home's job (A6); here we can only tell the user.
+            CallNotificationManager.getInstance(context).showMicPermissionNotification()
+            return false
+        }
 
         /** Starts the call audio for an answered call, or ends the call if the microphone is not allowed. */
         fun start(context: Context, call: AnsweredCall) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                // Asking for it at app start is Settings/Home's job (A6); here we can only tell the user.
+            if (!micGranted(context)) {
                 Log.w(TAG, "RECORD_AUDIO not granted: ending call ${call.callId}")
-                CallNotificationManager.getInstance(context).showMicPermissionNotification()
                 endCall(context, call.callId, "error")
                 return
             }

@@ -22,6 +22,7 @@ import com.dario.hacall.service.CallState
 import com.dario.hacall.service.HACallConnectionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -105,10 +106,15 @@ private suspend fun defaultPlaceCall(): AnsweredCall = withContext(Dispatchers.I
     AnsweredCall(r.callId, r.callToken, r.personaId.ifBlank { null }, r.title)
 }
 
-/** Same as an answered incoming call on the fallback path: no Telecom connection, the service owns the audio. */
-private fun defaultStartAudio(call: AnsweredCall) {
+/**
+ * Same as an answered incoming call on the fallback path: no Telecom connection, the service owns the audio.
+ * Hands the call to the service started at dial time; false (call ended locally) if that service is not running.
+ */
+private fun defaultStartAudio(call: AnsweredCall): Boolean {
     HACallConnectionManager.markAnswered(call)
-    CallAudioService.start(HACallApp.instance, call)
+    if (CallAudioService.dialed(call)) return true
+    CallAudioService.endCall(HACallApp.instance, call.callId, "error")
+    return false
 }
 
 private suspend fun defaultLoadPersona(personaId: String?): PersonaView {
@@ -146,14 +152,20 @@ class ActiveCallViewModel(
     },
     private val placeCall: suspend () -> AnsweredCall = ::defaultPlaceCall,
     private val ringback: () -> Ringback = { ToneRingback() },
-    private val startAudio: (AnsweredCall) -> Unit = ::defaultStartAudio,
+    private val startAudio: (AnsweredCall) -> Boolean = ::defaultStartAudio,
     /** Frees the backend's call slot when Dario hangs up before the audio started. */
-    private val declineOutgoing: (String) -> Unit = { HACallConnectionManager.decline(it, "rejected") }
+    private val declineOutgoing: (String) -> Unit = { HACallConnectionManager.decline(it, "rejected") },
+    /** Starts the call's foreground service while this screen is visible; [stopDialing] releases it unused. */
+    private val startDialing: () -> Unit = { CallAudioService.startDialing(HACallApp.instance) },
+    private val stopDialing: () -> Unit = { CallAudioService.dialed(null) },
+    /** Outlives this ViewModel: a call placed after the screen closed must still be declined. */
+    private val processScope: CoroutineScope = HACallConnectionManager.scope
 ) : ViewModel() {
 
     private var callToken: String = ""
     private var personaId: String? = null
     private var initialized = false
+    @Volatile private var cleared = false
 
     private val _uiState = MutableStateFlow(ActiveCallUiState())
     val uiState: StateFlow<ActiveCallUiState> = _uiState.asStateFlow()
@@ -203,37 +215,48 @@ class ActiveCallViewModel(
         initialized = true
         _uiState.value = ActiveCallUiState(title = "Chiama casa", dialing = true)
         eventsJob = viewModelScope.launch { callEvents.collect { onCallEvent(it) } }
-        viewModelScope.launch {
-            ringsJob = launch {
-                val tone = ringback()
-                try {
-                    repeat(RINGS) { tone.ring(RING_ON_MS); delay(RING_CYCLE_MS) }
-                } finally {
-                    tone.stop()
-                }
+        // The microphone service cannot start from the background (screen off or Home during the ringback).
+        startDialing()
+        val rings = viewModelScope.launch {
+            val tone = ringback()
+            try {
+                repeat(RINGS) { tone.ring(RING_ON_MS); delay(RING_CYCLE_MS) }
+            } finally {
+                tone.stop()
             }
+        }
+        ringsJob = rings
+        processScope.launch {
             val call = try {
                 placeCall()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                ringsJob?.cancel()
-                endCall("error", backendErrorMessage(e))
+                withContext(Dispatchers.Main) {
+                    stopDialing()
+                    rings.cancel()
+                    endCall("error", backendErrorMessage(e))
+                }
                 return@launch
             }
-            ringsJob?.join()
-            // shortcut: if the screen closed first this never runs; the backend frees the slot after 120 s.
-            if (_uiState.value.callState == CallState.DISCONNECTED) {
-                declineOutgoing(call.callId)
-                return@launch
+            rings.join() // returns at once if the screen closed and cancelled it
+            withContext(Dispatchers.Main) {
+                if (cleared || _uiState.value.callState == CallState.DISCONNECTED) {
+                    stopDialing()
+                    declineOutgoing(call.callId)
+                    return@withContext
+                }
+                personaId = call.personaId
+                _uiState.update { it.copy(callId = call.callId, title = call.title.ifBlank { it.title }, dialing = false) }
+                personaJob = viewModelScope.launch {
+                    val p = try { loadPersona(call.personaId) } catch (e: Exception) { return@launch }
+                    _uiState.update { it.copy(personaName = p.name, avatar = p.avatar) }
+                }
+                startEngineCollection()
+                if (!startAudio(call)) {
+                    declineOutgoing(call.callId)
+                    endCall("error")
+                }
             }
-            personaId = call.personaId
-            _uiState.update { it.copy(callId = call.callId, title = call.title.ifBlank { it.title }, dialing = false) }
-            personaJob = launch {
-                val p = try { loadPersona(call.personaId) } catch (e: Exception) { return@launch }
-                _uiState.update { it.copy(personaName = p.name, avatar = p.avatar) }
-            }
-            startEngineCollection()
-            startAudio(call)
         }
     }
 
@@ -350,6 +373,7 @@ class ActiveCallViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cleared = true
         timerJob?.cancel()
     }
 }

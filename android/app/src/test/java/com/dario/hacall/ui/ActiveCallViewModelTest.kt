@@ -1,5 +1,8 @@
 package com.dario.hacall.ui
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import com.dario.hacall.audio.CallAudioEngine
 import com.dario.hacall.audio.PcmSink
 import com.dario.hacall.audio.PcmSource
@@ -263,10 +266,15 @@ class ActiveCallViewModelTest {
 
     private val home = AnsweredCall("c9", "tok", "p1", "Chiamata di Dario")
 
-    private fun outVm(tone: FakeRingback, started: MutableList<AnsweredCall>, declined: MutableList<String>,
-                      place: suspend () -> AnsweredCall) = ActiveCallViewModel(
+    private val dialing = mutableListOf<String>()
+
+    private fun TestScope.outVm(tone: FakeRingback, started: MutableList<AnsweredCall>, declined: MutableList<String>,
+                                audioStarts: Boolean = true, place: suspend () -> AnsweredCall) = ActiveCallViewModel(
         engines = engines, callEvents = events, setSpeaker = {}, loadPersona = { PersonaView("Maria", null) },
-        placeCall = place, ringback = { tone }, startAudio = { started += it }, declineOutgoing = { declined += it }
+        placeCall = place, ringback = { tone }, startAudio = { started += it; audioStarts },
+        declineOutgoing = { declined += it },
+        startDialing = { dialing += "start" }, stopDialing = { dialing += "stop" },
+        processScope = backgroundScope
     )
 
     @Test
@@ -275,6 +283,7 @@ class ActiveCallViewModelTest {
         val vm = outVm(tone, started, mutableListOf()) { home }
         vm.initializeOutgoing()
         runCurrent()
+        assertThat(dialing).containsExactly("start") // while the screen is visible, before the ringback ends
         assertThat(vm.uiState.value.dialing).isTrue()
         assertThat(vm.uiState.value.callState).isEqualTo(CallState.ACTIVE)
         assertThat(tone.rings).isEqualTo(1)
@@ -302,6 +311,7 @@ class ActiveCallViewModelTest {
         assertThat(tone.stopped).isTrue()
         assertThat(vm.uiState.value.callState).isEqualTo(CallState.DISCONNECTED)
         assertThat(vm.uiState.value.endMessage).isEqualTo("Una chiamata è già in corso")
+        assertThat(dialing).containsExactly("start", "stop")
         advanceTimeBy(2001)
         assertThat(vm.uiState.value.finish).isTrue()
         assertThat(started).isEmpty()
@@ -322,6 +332,40 @@ class ActiveCallViewModelTest {
         runCurrent()
         assertThat(declined).containsExactly("c9")
         assertThat(started).isEmpty()
+        assertThat(dialing).containsExactly("start", "stop")
+    }
+
+    @Test
+    fun screenClosedWhileDialingStillDeclinesTheCall() = runTest {
+        val tone = FakeRingback(); val started = mutableListOf<AnsweredCall>(); val declined = mutableListOf<String>()
+        val placed = CompletableDeferred<AnsweredCall>()
+        val store = ViewModelStore()
+        val vm = outVm(tone, started, declined) { placed.await() }
+        ViewModelProvider(store, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = vm as T
+        })[ActiveCallViewModel::class.java]
+        vm.initializeOutgoing()
+        runCurrent()
+        store.clear() // back pressed: viewModelScope is cancelled
+        runCurrent()
+        assertThat(tone.stopped).isTrue()
+        placed.complete(home)
+        runCurrent()
+        assertThat(declined).containsExactly("c9")
+        assertThat(started).isEmpty()
+        assertThat(dialing).containsExactly("start", "stop")
+    }
+
+    @Test
+    fun audioThatCannotStartDeclinesTheCall() = runTest {
+        val declined = mutableListOf<String>()
+        val vm = outVm(FakeRingback(), mutableListOf(), declined, audioStarts = false) { home }
+        vm.initializeOutgoing()
+        advanceTimeBy(6001)
+        assertThat(declined).containsExactly("c9")
+        assertThat(vm.uiState.value.callState).isEqualTo(CallState.DISCONNECTED)
+        assertThat(vm.uiState.value.endMessage).isEqualTo("Errore durante la chiamata")
     }
 
     @Test
