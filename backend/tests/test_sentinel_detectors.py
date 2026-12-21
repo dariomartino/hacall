@@ -24,7 +24,7 @@ def test_window_open_with_climate_same_area():
               "climate.cucina": ("heat", 60, "Cucina", None, None)})
     [c] = d.window_open_climate(s, CFG)
     assert c.level == "normale" and c.subject == "binary_sensor.finestra_cucina"
-    assert c.title == "Finestra aperta in Cucina con il riscaldamento acceso"
+    assert c.title == "Finestra aperta in Cucina con il termosifone acceso"
     assert set(c.entities) == {"binary_sensor.finestra_cucina", "climate.cucina"}
     assert c.resolved_when == [{"entity_id": "binary_sensor.finestra_cucina", "state": "off"}]
     assert "20 minuti" in c.context
@@ -33,6 +33,44 @@ def test_window_open_with_climate_same_area():
                                        "climate.cucina": ("heat", 60, "Cucina", None, None)}), CFG) == []
     assert d.window_open_climate(snap({"binary_sensor.finestra_cucina": ("on", 20, "Cucina", None, "window"),
                                        "climate.cucina": ("off", 60, "Cucina", None, None)}), CFG) == []
+
+
+AC, RAD = {"hvac_modes": ["off", "cool", "heat"]}, {"hvac_modes": ["off", "auto", "heat"]}
+
+
+def mixed(season=None, ac=True):
+    """Window open and nobody home, a radiator (and an AC) in "heat"; season = input_select.stato_clima."""
+    ents = {"person.dario": ("not_home", 30, None, None, None),
+            "binary_sensor.finestra": ("on", 20, "Studio", None, "window"),
+            "climate.termo": ("heat", 60, "Studio", None, None, RAD)}
+    if ac:
+        ents["climate.gree"] = ("heat", 60, "Studio", None, None, AC)
+    if season:
+        ents["input_select.stato_clima"] = (season, 60, None, None, None)
+    return snap(ents)
+
+
+def test_radiators_not_in_use_are_not_reported():
+    [c] = d.window_open_climate(mixed("Freddo"), CFG)
+    assert c.title == "Finestra aperta in Studio con il climatizzatore acceso"
+    assert c.entities == ["binary_sensor.finestra", "climate.gree"]
+    assert "il climatizzatore Gree è in modalità heat (riscaldamento)" in c.context and "Termo" not in c.context
+    [c] = d.away_left_on(mixed("Freddo"), CFG)
+    assert c.entities == ["climate.gree"] and "climatizzatore Gree (Studio): heat" in c.context
+    assert d.window_open_climate(mixed("Freddo", ac=False), CFG) == []
+    assert d.away_left_on(mixed("Freddo", ac=False), CFG) == []
+
+
+def test_radiators_reported_when_in_use_or_season_unknown():
+    for season in ("Caldo", "unavailable", None):
+        [c] = d.window_open_climate(mixed(season), CFG)
+        assert c.title == "Finestra aperta in Studio con climatizzatore e termosifone accesi"
+        assert set(c.entities) == {"binary_sensor.finestra", "climate.gree", "climate.termo"}
+        assert "il termosifone Termo è in modalità heat (riscaldamento)" in c.context
+        [c] = d.window_open_climate(mixed(season, ac=False), CFG)
+        assert c.title == "Finestra aperta in Studio con il termosifone acceso"
+        [c] = d.away_left_on(mixed(season, ac=False), CFG)
+        assert c.entities == ["climate.termo"] and "termosifone Termo (Studio): heat" in c.context
 
 
 def test_window_open_other_area_no_candidate():

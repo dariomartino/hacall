@@ -34,12 +34,12 @@ from pipecat.workers.runner import WorkerRunner
 
 from hacall import voice
 from hacall.confirm_audio import ConfirmationTranscriber, TurnAudioRecorder, build_transcriber, feed_gate
-from hacall.ha import HAClient
+from hacall.ha import RADIATORS_OFF, HAClient, climate_kind
 from hacall.push import Pusher
 from hacall.serializer import HACallSerializer, message_frame
 from hacall.settings import Settings, VoiceProfile, get_profile, profile_problems
 from hacall.store import CallRecord, Persona, Store
-from hacall.tools import ActionEvent, CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
+from hacall.tools import ActionEvent, AllowedAction, CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
 
 log = logging.getLogger(__name__)
 
@@ -94,15 +94,27 @@ def prompt_states(states: list[dict], settings: Settings, scope: CallScope,
 OUTGOING_TITLE = "Chiamata di Dario"  # title of a call Dario places from the app (calls.start_outgoing)
 
 
+def actions_note(actions: list[AllowedAction]) -> str:
+    """The scope's actions for the AI, in one sentence; "" without any."""
+    listed = ", ".join(dict.fromkeys(f"{a.service} su {a.entity_id}" for a in actions))
+    return listed and ("Azioni di questa chiamata che puoi eseguire con call_service, solo se Dario te lo chiede "
+                       f"esplicitamente (altre possono comunque essere consentite): {listed}.")
+
+
 def build_system_prompt(persona: Persona | None, title: str, context: str,
-                        states: list[dict], now: datetime, outgoing: bool = False) -> str:
-    """outgoing: Dario called home, so the AI picks up instead of calling him."""
+                        states: list[dict], now: datetime, outgoing: bool = False,
+                        radiators_off: bool = False, actions: list[AllowedAction] = []) -> str:
+    """outgoing: Dario called home, so the AI picks up instead of calling him.
+    radiators_off: the house is heated by the ACs (RADIATORS_OFF). actions: the scope's allowed_actions."""
     tone = ("formale: dai del lei a Dario" if persona and persona.tone == "formale"
             else "informale: dai del tu a Dario")
-    lines = []
+    lines, climates = [], False
     for s in states:
         name = (s.get("attributes") or {}).get("friendly_name")
         lines.append(f"- {s['entity_id']} — {name or s['entity_id']} — {s['state']}")
+        if s["entity_id"].startswith("climate."):
+            climates = True
+            lines[-1] += f" — {climate_kind(s)}"
     return "\n".join([
         (f"Sei {persona.ai_name}, l'assistente" if persona else "Sei l'assistente")
         + (" vocale di Home Assistant. Dario sta chiamando casa e tu rispondi al telefono." if outgoing
@@ -119,6 +131,14 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
         "- Parla in italiano, con frasi brevi e naturali.",
         "- Esegui un'azione solo quando Dario te la chiede esplicitamente. Se chiede solo informazioni, "
         "rispondi senza fare nulla. Puoi proporre un'azione, ma poi aspetta il suo sì.",
+        *([f"- {note}"] if (note := actions_note(actions)) else []),
+        *(["- Climatizzatori (pompe di calore: possono scaldare o raffreddare) e termosifoni sono sistemi diversi, "
+           "anche nella stessa stanza. \"Clima\" o \"condizionatore\" indica i climatizzatori; \"termosifoni\", "
+           "\"riscaldamento a termosifoni\" o \"caldaia\" indica i termosifoni. Se Dario chiede di spegnere il "
+           "clima, agisci sul climatizzatore, non sul termosifone."] if climates else []),
+        *(["- Adesso i termosifoni non sono in uso, anche se il loro stato è \"heat\": la casa si scalda con i "
+           "climatizzatori, quindi un climatizzatore in \"heat\" sta riscaldando."]
+          if climates and radiators_off else []),
         "- Per le azioni critiche chiedi una conferma esplicita e aspetta la risposta di Dario.",
         "- Per chiedere conferma chiedi solo \"Confermi?\": non suggerire mai la parola da dire "
         "(mai \"dimmi sì\" o simili).",
@@ -291,7 +311,9 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, None)
     states = prompt_states(deps.ha.all_states(), settings, scope, await deps.ha.exposed_entities())
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now(),
-                                 outgoing=scope.outgoing)
+                                 outgoing=scope.outgoing, actions=scope.allowed_actions,
+                                 radiators_off=(deps.ha.get_state(RADIATORS_OFF[0]) or {}).get("state")
+                                 == RADIATORS_OFF[1])
     fallback = _fallback_for(settings, profile)
     link = _Link()
     call.voice_profile = profile.name

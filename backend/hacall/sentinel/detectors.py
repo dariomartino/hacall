@@ -3,6 +3,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Callable
 
+from hacall.ha import RADIATORS_OFF, climate_kind
 from hacall.sentinel.registry import IGNORE_LABEL, EntityInfo
 
 AWAY_MIN = 10
@@ -12,6 +13,8 @@ CRITICAL_DOMAINS = {"alarm_control_panel", "lock", "valve"}
 INACTIVE = {"off", "unavailable", "unknown"}
 # away = any state but home, named zones ("Lavoro") included; unknown/unavailable is not evidence of away
 NOT_AWAY = {"home", "unavailable", "unknown"}
+HVAC_MODES = {"heat": "riscaldamento", "cool": "raffreddamento", "dry": "deumidificazione",
+              "fan_only": "ventilazione", "auto": "automatico", "heat_cool": "automatico"}
 
 
 @dataclass
@@ -90,6 +93,21 @@ def _entities(s: Snapshot, domain: str, classes: set[str] | None = None, ignored
             and (ignored or IGNORE_LABEL not in _info(s, eid).labels)]
 
 
+def _kind(s: Snapshot, eid: str) -> str:
+    return climate_kind(s.states[eid])
+
+
+def _active_climates(s: Snapshot) -> list[str]:
+    radiators_off = _state(s, RADIATORS_OFF[0]) == RADIATORS_OFF[1]
+    return [c for c in _entities(s, "climate") if _state(s, c) not in INACTIVE
+            and not (radiators_off and _kind(s, c) == "termosifone")]
+
+
+def _mode(s: Snapshot, eid: str) -> str:
+    st = _state(s, eid)
+    return f"{st} ({HVAC_MODES[st]})" if st in HVAC_MODES else st
+
+
 def _where(s: Snapshot, eid: str) -> str:
     """'in Cucina' when the area is known, else the entity name."""
     area = _info(s, eid).area
@@ -110,13 +128,14 @@ def window_open_climate(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
         area = _info(s, eid).area
         if _state(s, eid) != "on" or not area or not _lasted(s, eid, cfg.window_open_min):
             continue
-        climates = [c for c in _entities(s, "climate") if _info(s, c).area == area and _state(s, c) not in INACTIVE]
+        climates = [c for c in _active_climates(s) if _info(s, c).area == area]
         if not climates:
             continue
         what = "Finestra aperta" if _dc(s, eid) == "window" else "Porta aperta"
-        heat = "il riscaldamento" if any(_state(s, c) == "heat" for c in climates) else "il clima"
-        modes = ", ".join(f"{_name(s, c)} in modalità {_state(s, c)}" for c in climates)
-        out.append(_cand("window_open_climate", "normale", eid, f"{what} in {area} con {heat} acceso",
+        kinds = sorted({_kind(s, c) for c in climates})
+        on = f"il {kinds[0]} acceso" if len(kinds) == 1 else "climatizzatore e termosifone accesi"
+        modes = ", ".join(f"il {_kind(s, c)} {_name(s, c)} è in modalità {_mode(s, c)}" for c in climates)
+        out.append(_cand("window_open_climate", "normale", eid, f"{what} in {area} con {on}",
                          f"{_name(s, eid)} in {area} è aperta da {_minutes(s, eid)} minuti mentre {modes}.",
                          [eid, *climates], {eid: "off"}))
     return out
@@ -136,14 +155,15 @@ def away_left_on(s: Snapshot, cfg: SentinelConfig) -> list[Candidate]:
             continue
         dev = _info(s, p).device_id
         power[dev] = max(w, power.get(dev, w))
-    items = [c for c in _entities(s, "climate") if _state(s, c) not in INACTIVE]
+    items = _active_climates(s)
     items += [e for e in _entities(s, "light") if _state(s, e) == "on"]
     items += [e for e in _entities(s, "cover", {"garage", "gate"}) if _state(s, e) == "open"]
     items += [e for e in _entities(s, "switch") if _state(s, e) == "on"
               and _info(s, e).device_id and power.get(_info(s, e).device_id, 0) > cfg.high_power_w]
     if not items:
         return []
-    desc = "; ".join(f"{_name(s, e)}{' (' + _info(s, e).area + ')' if _info(s, e).area else ''}: {_state(s, e)}"
+    desc = "; ".join(f"{_kind(s, e) + ' ' if _domain(e) == 'climate' else ''}{_name(s, e)}"
+                     f"{' (' + _info(s, e).area + ')' if _info(s, e).area else ''}: {_state(s, e)}"
                      for e in items)
     away = min(_minutes(s, p) for p in persons)
     # shortcut: resolved_when is all-of, so with several persons it closes only when everyone is home

@@ -42,6 +42,7 @@ default_voice_profile: "gemini"
 allowed_services:
   - light.turn_on
   - light.turn_off
+  - climate.turn_off
   - climate.set_temperature
 readable_domains:
   - sensor
@@ -385,16 +386,18 @@ Nell'elenco **Regole**: l'interruttore attiva o disattiva la regola, il cestino 
 
 ## Sentinel: quando la casa ti chiama da sola
 
-Il Sentinel guarda gli stati di Home Assistant e, quando trova un problema, invia da solo una richiesta di chiamata. Passa dallo stesso meccanismo delle regole (livelli, ore di silenzio, anti-spam, chiusura automatica quando il problema rientra). Non propone azioni: ne parli nella chiamata. Nella cronologia il contesto inizia con `[Sentinel · <rilevatore>]`, così sai perché ha chiamato.
+Il Sentinel guarda gli stati di Home Assistant e, quando trova un problema, invia da solo una richiesta di chiamata. Passa dallo stesso meccanismo delle regole (livelli, ore di silenzio, anti-spam, chiusura automatica quando il problema rientra). Se il problema riguarda un climatizzatore o un termosifone, in chiamata puoi chiedere di spegnerlo anche senza `climate.turn_off` in `allowed_services`: vale solo per i dispositivi segnalati. Per il resto non propone azioni, e "Gestisci tu" non esegue nulla. Nella cronologia il contesto inizia con `[Sentinel · <rilevatore>]`, così sai perché ha chiamato.
 
 | Rilevatore (`id`) | Quando scatta | Livello |
 |---|---|---|
-| Finestra aperta con clima acceso (`window_open_climate`) | Finestra o porta aperta da più di `sentinel_window_open_min` minuti con un `climate` nella stessa area non spento | normale |
-| Casa vuota con cose accese (`away_left_on`) | Nessuna `person` è in stato `home` da più di 10 minuti (anche le zone con nome, come "Lavoro", contano come fuori) e restano accesi clima, luci, garage/cancello aperti o prese con consumo oltre `sentinel_high_power_w` | normale |
+| Finestra aperta con clima acceso (`window_open_climate`) | Finestra o porta aperta da più di `sentinel_window_open_min` minuti con un climatizzatore o un termosifone in uso acceso nella stessa area | normale |
+| Casa vuota con cose accese (`away_left_on`) | Nessuna `person` è in stato `home` da più di 10 minuti (anche le zone con nome, come "Lavoro", contano come fuori) e restano accesi climatizzatori, termosifoni in uso, luci, garage/cancello aperti o prese con consumo oltre `sentinel_high_power_w` | normale |
 | Allarme sicurezza (`safety_alarm`) | Sensore di acqua, fumo, gas, monossido o sicurezza attivo, sirena accesa, allarme scattato. Subito, senza attesa e senza filtro AI | urgente |
 | Porta aperta di notte (`door_open_night`) | Porta, garage o cancello aperti da più di `sentinel_door_night_min` minuti nelle ore di silenzio | normale |
 | Dispositivo critico non disponibile (`critical_unavailable`) | Allarme, serratura, valvola o sensore acqua/fumo/gas non disponibile da più di `sentinel_unavailable_min` minuti | normale |
 | Batteria scarica (`low_battery`) | Batteria sotto `sentinel_battery_pct`% su un dispositivo critico (come sopra) | info |
+
+Climatizzatori e termosifoni sono entità `climate`, ma sistemi diversi: è un climatizzatore chi ha `cool` o `heat_cool` tra i suoi `hvac_modes`, altrimenti è un termosifone. Se `input_select.stato_clima` è su "Freddo" la casa usa i climatizzatori (anche per scaldare) e il Sentinel non segnala i termosifoni, anche se risultano in `heat`. Con un altro valore, o se l'entità non esiste, segnala entrambi. Anche l'AI in chiamata conosce la differenza: "spegni il clima" agisce sui climatizzatori.
 
 Senza nessuna `person` i rilevatori "casa vuota" restano spenti; un rilevatore senza entità corrispondenti non fa nulla. "Casa vuota" avvisa una sola volta per uscita: torna attivo solo quando qualcuno rientra.
 

@@ -26,6 +26,12 @@ def cand(level="normale", detector="window_open_climate"):
                      [{"entity_id": "binary_sensor.f", "state": "off"}])
 
 
+async def test_triage_knows_climatizzatori_from_termosifoni():
+    llm = FakeLLM({"confirm": True})
+    await Triage(llm, 20).review(cand(), {}, [])
+    assert "Climatizzatori" in llm.calls[0][0] and "termosifoni" in llm.calls[0][0]
+
+
 async def test_triage_discard():
     llm = FakeLLM({"confirm": False, "level": "normale", "context": "x"})
     assert await Triage(llm, 20).review(cand(), {}, []) is None

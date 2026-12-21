@@ -288,7 +288,10 @@ class Sentinel:
     @staticmethod
     def _data(c: Candidate, key: str) -> dict:
         return {"title": c.title[:MAX_TITLE], "context": f"[Sentinel · {LABELS[c.detector]}] {c.context}"[:MAX_CONTEXT],
-                "level": c.level, "entities": c.entities, "allowed_actions": [],
+                "level": c.level, "entities": c.entities,
+                # no auto_ok: runs only when Dario asks for it in the call, never from "Gestisci tu"
+                "allowed_actions": [{"service": "climate.turn_off", "entity_id": e}
+                                    for e in c.entities if e.startswith("climate.")],
                 "resolved_when": c.resolved_when, "dedupe_key": key}
 
     async def _every(self, seconds: float, fn) -> None:

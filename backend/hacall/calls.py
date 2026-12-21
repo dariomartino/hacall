@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from fastapi import WebSocket
 
 from hacall.auth import consume_call_token, new_call_token
-from hacall.bot import OUTGOING_TITLE, Deps, _fallback_for, run_call
+from hacall.bot import OUTGOING_TITLE, Deps, _fallback_for, actions_note, run_call
 from hacall.push import incoming_call_payload
 from hacall.requests import CallRequest, Link
 from hacall.settings import get_profile, profile_problems
@@ -128,6 +128,7 @@ class CallService:
         call = await self.deps.store.get_call(call_id)
         await self.deps.store.update_call(call_id, context="\n".join(filter(None, (call.context, note))))
         if call_id not in self._timers:  # answered
+            note = "\n".join(filter(None, (note, actions_note(request.allowed_actions))))
             scope.notes.append(f"({note})")
             if scope.inject:
                 await scope.inject(f"({note})")

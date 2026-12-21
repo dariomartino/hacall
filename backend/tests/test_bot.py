@@ -33,7 +33,7 @@ from tests.fake_llm import FakeRealtimeLLM
 from hacall import bot, voice
 from hacall.calls import CallService
 from hacall.requests import CallRequest
-from hacall.bot import Deps, _AppInput, _TranscriptTap, _TurnLedger, build_system_prompt, prompt_states, run_call
+from hacall.bot import Deps, _AppInput, _TranscriptTap, _TurnLedger, actions_note, build_system_prompt, prompt_states, run_call
 from hacall.confirm_audio import TurnAudioRecorder
 from hacall.settings import Settings, VoiceProfile
 from hacall.store import CallRecord, Persona
@@ -421,6 +421,61 @@ def test_prompt_lists_entities_with_name_and_forbids_suggesting_answer():
                                  datetime(2026, 11, 24, 18, 30))
     assert "- cover.garage — Garage — closed" in prompt
     assert "Confermi?" in prompt and "dimmi sì" in prompt
+
+
+def _prompt(states, **kw):
+    return build_system_prompt(None, "Finestra aperta", "", states, datetime(2026, 12, 22, 9, 0), **kw)
+
+
+def test_prompt_tells_climatizzatori_from_termosifoni():
+    ac, rad = _st("climate.gree", "heat", "Gree"), _st("climate.termo", "heat", "Termo")
+    ac["attributes"]["hvac_modes"], rad["attributes"]["hvac_modes"] = ["off", "cool", "heat"], ["off", "heat"]
+    prompt = _prompt([ac, rad, _st("light.a", "on", "Luce")])
+    assert "- climate.gree — Gree — heat — climatizzatore\n" in prompt
+    assert "- climate.termo — Termo — heat — termosifone\n" in prompt
+    assert "- light.a — Luce — on\n" in prompt
+    assert "agisci sul climatizzatore, non sul termosifone" in prompt
+    assert "non sono in uso" not in prompt
+    assert "i termosifoni non sono in uso" in _prompt([ac, rad], radiators_off=True)
+
+
+def test_prompt_lists_actions_of_the_call():
+    act = AllowedAction("climate.turn_off", "climate.gree")
+    prompt = _prompt([], actions=[act, act])
+    assert prompt.count("climate.turn_off su climate.gree") == 1
+    assert "solo se Dario te lo chiede esplicitamente" in prompt
+
+
+def test_prompt_without_climates_or_actions_adds_nothing():
+    prompt = _prompt([_st("light.a")], radiators_off=True)
+    assert "climatizzator" not in prompt and "termosifon" not in prompt and "Azioni di questa chiamata" not in prompt
+
+
+def test_run_call_prompt_has_radiators_off_and_scope_actions():
+    prompts = []
+
+    class ClimateHA(FakeHA):
+        season = "Freddo"
+
+        def get_state(self, entity_id):
+            if entity_id == "input_select.stato_clima":
+                return {"entity_id": entity_id, "state": self.season, "attributes": {}}
+            return {"entity_id": entity_id, "state": "heat", "attributes": {"hvac_modes": ["cool", "heat"]}}
+
+        def all_states(self):
+            return [self.get_state("climate.gree")]
+
+    def capture(profile, settings, prompt):
+        prompts.append(prompt)
+        raise RuntimeError("stop here")
+
+    ha = ClimateHA()
+    scope = CallScope(entities=["climate.gree"], allowed_actions=[AllowedAction("climate.turn_off", "climate.gree")])
+    run(factory=capture, scope=scope, ha=ha)
+    ha.season = "Caldo"
+    run(factory=capture, scope=scope, ha=ha)
+    assert "climate.turn_off su climate.gree" in prompts[0]
+    assert "i termosifoni non sono in uso" in prompts[0] and "i termosifoni non sono in uso" not in prompts[1]
 
 
 def test_run_call_title_alone_does_not_make_an_outgoing_call():
@@ -1107,12 +1162,12 @@ def run_answered(script, scope, **kw):
 
 def test_add_to_active_call_injects_note_and_extends_policy():
     scope = CallScope(entities=["lock.porta"], allowed_actions=[])
+    req_actions = [AllowedAction("switch.turn_off", "switch.garage")]
     out = {}
 
     async def script(llm, svc):
         out["before"] = await llm.call("get_state", entity_id="sensor.garage")
-        req = _request("Garage aperto", "Il garage è aperto", ["sensor.garage"],
-                       [AllowedAction("switch.turn_off", "switch.garage")])
+        req = _request("Garage aperto", "Il garage è aperto", ["sensor.garage"], req_actions)
         out["added"] = await svc.add_to_call("c1", req)
         await llm._until(lambda: llm.appended)
         out["after"] = await llm.call("get_state", entity_id="sensor.garage")
@@ -1125,8 +1180,10 @@ def test_add_to_active_call_injects_note_and_extends_policy():
     assert out["before"] == {"error": "not_allowed"} and "state" in out["after"]
     assert out["act"] == {"status": "executed"}
     assert deps.ha.calls == [("switch", "turn_off", {"entity_id": "switch.garage"})]
-    assert llm.appended == [{"role": "user", "content": "(Nuova segnalazione: Garage aperto. Il garage è aperto)"}]
-    assert "Il garage è aperto" in deps.store.calls["c1"].context
+    assert llm.appended == [{"role": "user", "content": "(Nuova segnalazione: Garage aperto. Il garage è aperto\n"
+                             + actions_note(req_actions) + ")"}]
+    assert "switch.turn_off su switch.garage" in llm.appended[0]["content"]
+    assert deps.store.calls["c1"].context.endswith("Il garage è aperto")  # the stored context has no actions
     assert reason == "completed"
     assert not [t for t in deps.store.transcripts if t[1] == "user"]  # the note is no user turn
 

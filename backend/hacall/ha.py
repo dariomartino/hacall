@@ -11,6 +11,14 @@ MAX_BACKOFF = 30.0
 COMMAND_TIMEOUT = 15.0
 CONNECT_TIMEOUT = 15.0
 MAX_MSG = 64 * 1024 * 1024  # registry list replies on big installs exceed aiohttp's 4 MB default
+# "Freddo" = the house uses the ACs (even to heat): radiators are out of use though their state stays "heat"
+RADIATORS_OFF = ("input_select.stato_clima", "Freddo")
+
+
+def climate_kind(state: dict) -> str:
+    """An air conditioner can cool, a radiator cannot."""
+    modes = (state.get("attributes") or {}).get("hvac_modes") or []
+    return "climatizzatore" if "cool" in modes or "heat_cool" in modes else "termosifone"
 
 
 class HAError(Exception):

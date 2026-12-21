@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from hacall.ha import HAAuthError, HAClient, HAError
+from hacall.ha import HAAuthError, HAClient, HAError, climate_kind
 from tests.fake_ha import TOKEN
 
 
@@ -131,6 +131,14 @@ async def test_ha_state_listener_called(client, fake_ha):
     await fake_ha.set_state("light.x", "on")
     await wait_for(lambda: seen)
     assert seen == ["light.x"] and client.get_state("light.x")["state"] == "on"
+
+
+def test_climate_kind():
+    def kind(attrs):
+        return climate_kind({"entity_id": "climate.x", "state": "heat", "attributes": attrs})
+    assert kind({"hvac_modes": ["off", "cool", "heat"]}) == kind({"hvac_modes": ["heat_cool"]}) == "climatizzatore"
+    assert kind({"hvac_modes": ["off", "auto", "heat"]}) == "termosifone"
+    assert kind({}) == kind({"hvac_modes": None}) == kind(None) == "termosifone"
 
 
 async def test_ha_automation_for_context(client, fake_ha):

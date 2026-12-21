@@ -5,13 +5,14 @@ from datetime import datetime
 import pytest
 
 from hacall.bot import Deps
-from hacall.escalation import Escalation, Timings
+from hacall.escalation import Escalation, Timings, eligible_actions
 from hacall.ha import HAClient
 from hacall.requests import parse_request
 from hacall.sentinel.detectors import Candidate, SentinelConfig
 from hacall.sentinel.engine import Sentinel
 from hacall.settings import Settings
 from hacall.store import Store
+from hacall.tools import CallScope, ToolPolicy
 from tests.fake_ha import TOKEN
 from tests.test_escalation import FakeCalls
 
@@ -261,9 +262,24 @@ async def test_submit_data_shape_and_clipping(fake_ha, env):
     [d] = e.esc.subs
     assert d["context"].startswith("[Sentinel · Finestra aperta con clima acceso] CCC")
     assert len(d["title"]) == 120 and len(d["context"]) == 2000
-    assert d["allowed_actions"] == [] and d["level"] == "info" and d["dedupe_key"] == KEY
+    assert d["allowed_actions"] == [{"service": "climate.turn_off", "entity_id": CLIMA}]
+    assert d["level"] == "info" and d["dedupe_key"] == KEY
     assert set(d["entities"]) == {WIN, CLIMA} and d["resolved_when"] == [{"entity_id": WIN, "state": "off"}]
     parse_request(d, None, 0.0)  # accepted as is
+
+
+async def test_call_may_turn_off_only_the_reported_climate(fake_ha, env):
+    kitchen(fake_ha)
+    fake_ha.add_state("climate.altro", "heat")
+    e = await env()
+    e.clock.advance(16)
+    await e.s.evaluate()
+    r = parse_request(e.esc.subs[0], None, 0.0)
+    settings = e.s.deps.settings
+    policy = ToolPolicy(settings, CallScope(entities=r.entities, allowed_actions=r.allowed_actions))
+    assert policy.check_call("climate", "turn_off", CLIMA, {}) == "ok"
+    assert policy.check_call("climate", "turn_off", "climate.altro", {}) == "forbidden"
+    assert eligible_actions(r, settings) == []  # "Gestisci tu" still runs nothing without a call
 
 
 async def test_night_from_quiet_hours(fake_ha, env):

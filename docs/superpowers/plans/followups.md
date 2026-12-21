@@ -97,3 +97,7 @@ Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere n
 - engine: _run prende _triage_lock anche senza candidati in attesa (attesa inutile dietro triage lente).
 - engine: chiave con entità cancellata da HA non si chiude mai (manca commento shortcut).
 - unità di misura potenza ignorata (kW/mW); modalità hvac non tradotta nel contesto.
+
+## Climatizzatori e termosifoni (2026-12-22)
+- Ruling: il Sentinel propone `climate.turn_off` per ogni `climate` segnalato, senza `auto_ok` — sostituisce "Sentinel proposes no allowed_actions" della Fase 5. "Gestisci tu" continua a non eseguire nulla senza chiamata.
+- Ruling: con `input_select.stato_clima` su "Freddo" i termosifoni non sono in uso e il Sentinel non li segnala; se l'entità manca o ha un altro valore contano come prima.

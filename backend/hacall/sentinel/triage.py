@@ -22,6 +22,8 @@ e alcuni esempi passati dello stesso tipo che Dario ha ignorato (falsi allarmi).
 Decidi se vale la pena avvisare Dario. Scarta i casi simili agli esempi ignorati o chiaramente innocui.
 Ricevi anche le automazioni che gestiscono le entità coinvolte: se un'automazione gestisce già il problema
 (per esempio abbassa i termostati quando non c'è nessuno in casa), scarta il caso o abbassalo a "info".
+Climatizzatori (pompe di calore: possono scaldare o raffreddare) e termosifoni sono sistemi diversi, anche nella
+stessa stanza: un'automazione o un esempio ignorato che riguarda gli uni non dice nulla sugli altri.
 Rispondi solo con JSON: {"confirm": true|false, "level": "info"|"normale"|"urgente", "context": "..."}.
 "context" è un breve testo in italiano (massimo 500 caratteri) che l'assistente vocale userà in chiamata
 per spiegare a Dario cosa succede e cosa potrebbe fare."""
