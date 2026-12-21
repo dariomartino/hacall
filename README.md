@@ -23,7 +23,7 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 | `voice_profiles` | Lista di profili voce, vedi "Scegliere la voce" |
 | `fallback_voice_profile` | Facoltativo: profilo di riserva, deve esistere in `voice_profiles` |
 | `default_voice_profile` | Nome del profilo usato di default (deve esistere in `voice_profiles`) |
-| `critical_domains` | Domini che chiedono conferma vocale prima dell'azione (default: `lock`, `alarm_control_panel`, `valve`, `cover`) |
+| `critical_domains` | Domini o `entity_id` che chiedono conferma vocale prima dell'azione (default: `lock`, `alarm_control_panel`, `valve`, `cover`). Serratura, allarme, pulsanti, cancello e garage la chiedono sempre, anche se non sono in elenco |
 | `readable_domains` | Domini aggiuntivi leggibili dall'AI |
 | `allowed_services` | Servizi HA che l'AI può chiamare, formato `dominio.servizio` |
 | `pairing_code` | Codice di associazione app; se vuoto ne viene generato uno di 8 cifre e salvato |

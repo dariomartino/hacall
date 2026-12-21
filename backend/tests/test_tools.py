@@ -325,3 +325,47 @@ async def test_unknown_entity_global_service_rejected(env):
     r = await llm.call("call_service", domain="light", service="turn_on", entity_id="light.cucina_guess")
     assert r == {"status": "rejected", "reason": "not_found"}
     assert ha.calls == []
+
+
+OPENERS = ("switch.serranda_garage", "switch.rele_cancello_switch_0", "button.portone",
+           "input_button.citofono", "lock.front")
+
+
+def broad_env(env):
+    settings = make_settings(critical_domains=[], allowed_services=[
+        "switch.turn_on", "switch.toggle", "button.press", "input_button.press", "lock.unlock"])
+    return env(settings=settings, ha=FakeHA({e: {"state": "x"} for e in (*OPENERS, "switch.presa")}))
+
+
+@pytest.mark.parametrize("service, entity_id", [
+    ("switch.turn_on", "switch.serranda_garage"),
+    ("switch.toggle", "switch.serranda_garage"),
+    ("switch.turn_on", "switch.rele_cancello_switch_0"),
+    ("switch.toggle", "switch.rele_cancello_switch_0"),
+    ("switch.turn_on", " Switch.Serranda_GARAGE "),
+    ("button.press", "button.portone"),
+    ("input_button.press", "input_button.citofono"),
+    ("lock.unlock", "lock.front"),
+])
+async def test_openers_need_confirmation_whatever_the_options(env, service, entity_id):
+    llm, ha, _, _, _, _ = broad_env(env)
+    domain, name = service.split(".")
+    r = await llm.call("call_service", domain=domain, service=name, entity_id=entity_id)
+    assert r["status"] == "needs_confirmation"
+    assert ha.calls == []
+
+
+async def test_opener_in_scope_still_needs_confirmation(env):
+    scope = CallScope(entities=[], allowed_actions=[AllowedAction("switch.turn_on", "switch.serranda_garage")])
+    llm, ha, _, _, _, _ = env(settings=make_settings(critical_domains=[]), scope=scope,
+                              ha=FakeHA({"switch.serranda_garage": {"state": "off"}}))
+    r = await llm.call("call_service", domain="switch", service="turn_on", entity_id="switch.serranda_garage")
+    assert r["status"] == "needs_confirmation"
+    assert ha.calls == []
+
+
+async def test_ordinary_switch_executes_immediately(env):
+    llm, ha, _, _, _, _ = broad_env(env)
+    r = await llm.call("call_service", domain="switch", service="turn_on", entity_id="switch.presa")
+    assert r == {"status": "executed"}
+    assert ha.calls == [("switch", "turn_on", {"entity_id": "switch.presa"})]

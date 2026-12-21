@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 TARGET_KEYS = frozenset({"entity_id", "device_id", "area_id", "floor_id", "label_id", "target"})
 FORBIDDEN_DOMAINS = frozenset({"shell_command", "command_line", "hassio", "python_script",
                                "script", "homeassistant", "recorder"})
+# Domains or entity_ids that open the house (gate, garage, front door, intercom): in code so options cannot drop them.
+ALWAYS_CRITICAL = frozenset({"lock", "alarm_control_panel", "button", "input_button",
+                             "switch.rele_cancello_switch_0", "switch.serranda_garage"})
 
 
 @dataclass
@@ -143,7 +146,7 @@ class ConfirmationGate:
 class ToolPolicy:
     def __init__(self, settings: Settings, scope: CallScope):
         norm = lambda xs: {x.strip().lower() for x in xs}  # noqa: E731
-        self._critical = norm(settings.critical_domains)
+        self._critical = norm(settings.critical_domains) | ALWAYS_CRITICAL
         self._allowed = norm(settings.allowed_services)
         self._readable = norm(settings.readable_domains)
         check_actions(scope.allowed_actions)
@@ -165,7 +168,7 @@ class ToolPolicy:
                     and entity_id.split(".", 1)[0] == domain)
         if not (self._scope_action(domain, service, entity_id) or globally):
             return "forbidden"
-        return "critical" if domain in self._critical else "ok"
+        return "critical" if {domain, entity_id} & self._critical else "ok"
 
     def service_data(self, domain: str, service: str, entity_id: str, data: dict) -> dict:
         """Scope actions run their own data; global services pass the model's. entity_id is always forced."""
