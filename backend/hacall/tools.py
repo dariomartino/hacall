@@ -4,12 +4,14 @@ import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.services.llm_service import FunctionCallParams
 
+from hacall import reminders
 from hacall.confirm import Intent, parse_confirmation_intent
 from hacall.ha import HAClient, HAError
 from hacall.settings import Settings
@@ -46,6 +48,7 @@ class CallScope:
     notes: list[str] = field(default_factory=list)
     inject: Callable[[str], Awaitable[None]] | None = None  # set by the running attempt
     outgoing: bool = False  # Dario called home (calls.start_outgoing); never inferred from the title
+    reminder_devices: list[str] = field(default_factory=list)  # Echos that take reminders, found at answer
 
 
 def check_actions(actions: list[AllowedAction]) -> None:
@@ -152,6 +155,10 @@ class ToolPolicy:
         check_actions(scope.allowed_actions)
         self._scope = scope  # live: requests added mid-call extend it (CallService.add_to_call)
 
+    @property
+    def reminder_devices(self) -> list[str]:
+        return self._scope.reminder_devices
+
     def can_read(self, entity_id: str) -> bool:
         return (entity_id in {e.strip().lower() for e in self._scope.entities}
                 or entity_id.split(".", 1)[0] in self._readable)
@@ -176,6 +183,37 @@ class ToolPolicy:
         if action:
             return {**action.data, "entity_id": entity_id}
         return {**{k: v for k, v in data.items() if k not in TARGET_KEYS}, "entity_id": entity_id}
+
+
+def _reminder_schema(devices: list[str]) -> FunctionSchema:
+    check = {
+        "entity_id": {"type": "string", "description": "Se non lo conosci scrivi il nome: riceverai i candidati"},
+        "state": {"type": "string", "description": "Stato di Home Assistant, es. on (porta aperta), off, home, "
+                                                   "not_home (persona fuori casa)"},
+        "above": {"type": "number", "description": "Per i sensori numerici: sopra questo valore"},
+        "below": {"type": "number", "description": "Per i sensori numerici: sotto questo valore"},
+    }
+    return FunctionSchema(
+        name="set_reminder",
+        description=("Imposta un promemoria che un Echo di casa suona e legge ad alta voce. Scatta a un orario "
+                     "(time o in_minutes) oppure quando succede qualcosa in casa (when). Con only_if avvisa solo "
+                     "se in quel momento le condizioni sono vere."),
+        properties={
+            "text": {"type": "string", "description": "Cosa leggere, es. Stendi i panni"},
+            "device": {"type": "string", "enum": devices},
+            "time": {"type": "string", "description": "Orario HH:MM, 24 ore"},
+            "in_minutes": {"type": "number", "description": "Tra quanti minuti, invece di time"},
+            "days": {"type": "string", "description": "Con time: once (default, la prossima volta), today, tomorrow, "
+                                                      "AAAA-MM-GG, daily, weekdays, weekends o giorni come mon,wed"},
+            "when": {"type": "object", "description": "L'evento da aspettare, invece dell'orario",
+                     "properties": {**check, "for_minutes": {
+                         "type": "number", "description": "Solo se resta così per tanti minuti"}},
+                     "required": ["entity_id"]},
+            "only_if": {"type": "array", "description": "Condizioni che devono essere tutte vere",
+                        "items": {"type": "object", "properties": check, "required": ["entity_id"]}},
+            "repeat": {"type": "boolean", "description": "Con when: true per avvisare ogni volta, non solo la prima"},
+        },
+        required=["text", "device"])
 
 
 def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationGate,
@@ -242,6 +280,26 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
             return
         await reply({"status": "executed"}, "executed", "Eseguito")
 
+    async def set_reminder(params: FunctionCallParams):
+        device = str(params.arguments.get("device"))
+        svc = f"esphome.{device}{reminders.SUFFIX}"
+        on_action_start()
+        try:
+            # shielded: Dario talking over the AI must not leave a half-created automation
+            result = await asyncio.shield(asyncio.ensure_future(
+                reminders.set_reminder(ha, policy.reminder_devices, params.arguments, datetime.now())))
+        except reminders.ReminderError as e:
+            await on_action(ActionEvent("rejected", svc, device, "Promemoria non valido"))
+            await params.result_callback({"status": "rejected", "reason": str(e)})
+            return
+        except HAError as e:
+            log.warning("set_reminder on %s failed: %s", device, e)
+            await on_action(ActionEvent("failed", svc, device, "Promemoria non riuscito"))
+            await params.result_callback({"status": "failed", "error": str(e)})
+            return
+        await on_action(ActionEvent("executed", svc, device, "Promemoria impostato"))
+        await params.result_callback(result)
+
     async def end_call(params: FunctionCallParams):
         await params.result_callback({"status": "ending"})
         await on_end()
@@ -249,7 +307,10 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
     llm.register_function("get_state", get_state)
     llm.register_function("call_service", call_service)
     llm.register_function("end_call", end_call)
+    if policy.reminder_devices:
+        llm.register_function("set_reminder", set_reminder)
     return ToolsSchema(standard_tools=[
+        *([_reminder_schema(policy.reminder_devices)] if policy.reminder_devices else []),
         FunctionSchema(
             name="get_state",
             description="Legge lo stato attuale di un'entità di Home Assistant.",

@@ -1,0 +1,163 @@
+from datetime import datetime
+
+import pytest
+
+from hacall import reminders
+from hacall.ha import HAClient, HAError
+from hacall.reminders import ReminderError, set_reminder
+from hacall.tools import CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
+from tests.fake_ha import TOKEN
+from tests.test_tools import FakeLLM, make_settings
+
+NOW = datetime(2026, 12, 25, 16, 30, 20)  # a Friday
+ECHOS = ["echo_sala", "echo_studio"]
+
+
+@pytest.fixture
+async def ha(fake_ha):
+    fake_ha.services = {"esphome": {"echo_studio_reminder_set": {}, "echo_sala_reminder_set": {},
+                                    "echo_sala_alarm_set": {}}, "light": {"turn_on": {}}}
+    fake_ha.add_state("person.dario", "not_home", {"friendly_name": "Dario"})
+    fake_ha.add_state("binary_sensor.porta_lavatrice", "off", {"friendly_name": "Porta lavatrice"})
+    fake_ha.add_state("input_select.lavatrice", "Piena", {"options": ["Spenta", "Piena"]})
+    fake_ha.add_state("sensor.temp", "20", {"friendly_name": "Temperatura"})
+    fake_ha.add_state("input_text.codice_lavatrice", "4321", {})
+    c = HAClient(fake_ha.url, TOKEN, backoff_base=0.05)
+    await c.start()
+    yield c
+    await c.stop()
+
+
+def remind(ha, **args):
+    return set_reminder(ha, ECHOS, {"text": "Stendi", "device": "echo_studio", **args}, NOW)
+
+
+def only_config(fake_ha):
+    (config,) = fake_ha.automation_configs.values()
+    return config
+
+
+async def test_devices_are_the_nodes_with_reminder_set(ha):
+    assert await reminders.devices(ha) == ECHOS
+
+
+@pytest.mark.parametrize("args, time, days", [
+    ({"time": "18:00"}, "18:00", "2026-12-25"),
+    ({"time": "8:05"}, "08:05", "2026-12-26"),  # already passed today
+    ({"time": "09:00", "days": "tomorrow"}, "09:00", "2026-12-26"),
+    ({"time": "09:00", "days": "2027-01-03"}, "09:00", "2027-01-03"),
+    ({"time": "09:00", "days": "weekdays"}, "09:00", "mon,tue,wed,thu,fri"),
+    ({"time": "09:00", "days": "mon, wed"}, "09:00", "mon,wed"),
+    ({"in_minutes": 20}, "16:51", "2026-12-25"),  # rounded up
+    ({"in_minutes": 480}, "00:31", "2026-12-26"),
+])
+async def test_time_is_set_on_the_echo(ha, fake_ha, args, time, days):
+    r = await remind(ha, **args)
+    assert r == {"status": "executed", "time": time, "days": days}
+    assert fake_ha.service_calls == [{"domain": "esphome", "service": "echo_studio_reminder_set", "service_data": {
+        "time": time, "days": days, "label": "Stendi", "ring_on": ""}}]
+    assert not fake_ha.automation_configs
+
+
+async def test_echo_that_does_not_confirm_is_a_failure(ha, fake_ha):
+    fake_ha.response = None
+    with pytest.raises(HAError):
+        await remind(ha, time="18:00")
+
+
+async def test_event_becomes_a_one_shot_automation(ha, fake_ha):
+    r = await remind(ha, text="Stendi {{ states('x') }}", when={"entity_id": "person.dario", "state": "home"},
+                     only_if=[{"entity_id": "input_select.lavatrice", "state": "Piena"}])
+    assert r["status"] == "executed" and "warning" not in r
+    c = only_config(fake_ha)
+    assert c["triggers"] == [{"trigger": "state", "entity_id": "person.dario", "to": "home",
+                              "not_from": ["unavailable", "unknown"]}]
+    assert c["conditions"] == [{"condition": "state", "entity_id": "input_select.lavatrice", "state": "Piena"}]
+    assert [a["action"] for a in c["actions"]] == ["esphome.echo_studio_reminder_set", "automation.turn_off"]
+    assert "{" not in c["actions"][0]["data"]["label"]  # never run as a template
+    assert not fake_ha.service_calls
+
+
+async def test_repeat_numeric_and_duration(ha, fake_ha):
+    await remind(ha, when={"entity_id": "sensor.temp", "below": 18, "for_minutes": 5}, repeat=True)
+    c = only_config(fake_ha)
+    assert c["triggers"] == [{"trigger": "numeric_state", "entity_id": "sensor.temp", "below": 18,
+                              "for": {"seconds": 300}}]
+    assert len(c["actions"]) == 1
+
+
+@pytest.mark.parametrize("days, condition, once", [
+    ("tomorrow", {"condition": "template", "value_template": "{{ now().date().isoformat() == '2026-12-26' }}"}, True),
+    ("daily", {"condition": "time", "weekday": list(reminders.WEEKDAYS)}, False),
+])
+async def test_time_with_conditions(ha, fake_ha, days, condition, once):
+    await remind(ha, time="20:00", days=days, only_if=[{"entity_id": "sensor.temp", "above": 5}])
+    c = only_config(fake_ha)
+    assert c["triggers"] == [{"trigger": "time", "at": "20:00:00"}]
+    assert c["conditions"] == [condition, {"condition": "numeric_state", "entity_id": "sensor.temp", "above": 5}]
+    assert (len(c["actions"]) == 2) is once
+
+
+async def test_already_true_event_is_reported(ha):
+    r = await remind(ha, when={"entity_id": "input_select.lavatrice", "state": "Piena"})
+    assert "già vera" in r["warning"]
+
+
+@pytest.mark.parametrize("args, message", [
+    ({}, "orario"),
+    ({"time": "18:00", "when": {"entity_id": "person.dario", "state": "home"}}, "non entrambi"),
+    ({"time": "25:00"}, "HH:MM"),
+    ({"time": "09:00", "days": "today"}, "già passato"),
+    ({"time": "09:00", "days": "domani"}, "days non valido"),
+    ({"in_minutes": -1}, "positivo"),
+    ({"time": "18:00", "text": " "}, "testo"),
+    ({"time": "18:00", "device": "echo_bagno"}, "echo_sala, echo_studio"),
+    ({"when": {"entity_id": "binary_sensor.porta_lavatrice", "state": "open"}}, "on, off"),
+    ({"when": {"entity_id": "input_select.lavatrice", "state": "Finita"}}, "Spenta, Piena"),
+    ({"when": {"entity_id": "person.dario"}}, "serve state"),
+    ({"when": "quando torno"}, "serve entity_id"),
+])
+async def test_refused(ha, fake_ha, args, message):
+    with pytest.raises(ReminderError, match=message):
+        await remind(ha, **args)
+    assert not fake_ha.service_calls and not fake_ha.automation_configs
+
+
+async def test_unknown_entity_gets_candidates_without_secrets(ha):
+    with pytest.raises(ReminderError) as e:
+        await remind(ha, when={"entity_id": "lavatrice", "state": "on"})
+    assert "binary_sensor.porta_lavatrice — Porta lavatrice" in str(e.value)
+    assert "input_text" not in str(e.value) and "4321" not in str(e.value)
+    with pytest.raises(ReminderError, match="inesistente"):  # no guessing the code either
+        await remind(ha, when={"entity_id": "input_text.codice_lavatrice", "state": "4321"})
+
+
+async def test_ha_rejecting_the_automation(ha, fake_ha):
+    fake_ha.validate_error = "boom"
+    with pytest.raises(ReminderError, match="boom"):
+        await remind(ha, when={"entity_id": "person.dario", "state": "home"})
+    assert not fake_ha.automation_configs
+
+
+async def test_tool_reports_each_outcome(ha, fake_ha):
+    llm, events = FakeLLM(), []
+
+    async def on_action(ev):
+        events.append((ev.status, ev.service))
+
+    async def on_end():
+        pass
+
+    def register(devices):
+        scope = CallScope(entities=[], allowed_actions=[], reminder_devices=devices)
+        return register_ha_tools(llm, ha, ToolPolicy(make_settings(), scope), ConfirmationGate(), on_action, on_end)
+
+    assert "set_reminder" not in {t.name for t in register([]).standard_tools}
+    assert "set_reminder" not in llm.handlers
+    assert "set_reminder" in {t.name for t in register(ECHOS).standard_tools}
+    args = {"text": "Stendi", "device": "echo_sala"}
+    assert (await llm.call("set_reminder", **args, in_minutes=5))["status"] == "executed"
+    assert (await llm.call("set_reminder", **args))["status"] == "rejected"
+    fake_ha.fail_next_service("offline")
+    assert await llm.call("set_reminder", **args, in_minutes=5) == {"status": "failed", "error": "offline"}
+    assert events == [(s, "esphome.echo_sala_reminder_set") for s in ("executed", "rejected", "failed")]

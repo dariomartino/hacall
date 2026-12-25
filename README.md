@@ -384,6 +384,16 @@ Nell'elenco **Regole**: l'interruttore attiva o disattiva la regola, il cestino 
 - Le regole create hanno l'etichetta `ha_voice_call`. L'elenco dell'app mostra le automazioni con quell'etichetta, comprese quelle scritte a mano.
 - Puoi modificarle o eliminarle anche in Home Assistant: Impostazioni → Automazioni, filtro etichetta `ha_voice_call`.
 
+## Promemoria a voce sugli Echo
+
+In chiamata puoi chiedere un promemoria su un Echo con firmware TECHO5 (quelli che in Home Assistant hanno l'azione `esphome.<nome>_reminder_set`). L'Echo suona, legge il testo e lo lascia sullo schermo finché non lo tocchi.
+
+- **A un orario**: "ricordami alle 18 di stendere, sull'Echo dello studio", "tra 20 minuti", "domani alle 9", "ogni lunedì alle 8". Lo tiene l'Echo stesso, anche se Home Assistant è spento.
+- **Quando succede qualcosa**: "quando torno a casa ricordami di svuotare la lavatrice, se è ancora piena". Crea un'automazione "⏰ Promemoria · ..." con l'etichetta `ha_voice_call`, quindi la vedi e la elimini dalle regole nell'app. Si disattiva da sola dopo il primo avviso, a meno che tu non chieda di ripeterla. L'Echo suona entro 1-2 minuti dall'evento.
+- **A un orario, con condizioni**: "domani alle 20 ricordami di chiudere, se la finestra è aperta". Anche questa è un'automazione.
+
+I promemoria non passano da `allowed_services` e non chiedono conferma. A voce si possono creare, non elencare o cancellare.
+
 ## Sentinel: quando la casa ti chiama da sola
 
 Il Sentinel guarda gli stati di Home Assistant e, quando trova un problema, invia da solo una richiesta di chiamata. Passa dallo stesso meccanismo delle regole (livelli, ore di silenzio, anti-spam, chiusura automatica quando il problema rientra). Se il problema riguarda un climatizzatore o un termosifone, in chiamata puoi chiedere di spegnerlo anche senza `climate.turn_off` in `allowed_services`: vale solo per i dispositivi segnalati. Per il resto non propone azioni, e "Gestisci tu" non esegue nulla. Nella cronologia il contesto inizia con `[Sentinel · <rilevatore>]`, così sai perché ha chiamato.

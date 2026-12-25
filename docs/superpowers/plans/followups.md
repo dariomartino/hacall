@@ -101,3 +101,9 @@ Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere n
 ## Climatizzatori e termosifoni (2026-12-22)
 - Ruling: il Sentinel propone `climate.turn_off` per ogni `climate` segnalato, senza `auto_ok` — sostituisce "Sentinel proposes no allowed_actions" della Fase 5. "Gestisci tu" continua a non eseguire nulla senza chiamata.
 - Ruling: con `input_select.stato_clima` su "Freddo" i termosifoni non sono in uso e il Sentinel non li segnala; se l'entità manca o ha un altro valore contano come prima.
+
+## Promemoria a voce (2026-12-25)
+- Ruling: `set_reminder` non passa da `allowed_services` né dalla conferma: può solo far suonare un Echo.
+- Ruling: un evento usa `not_from: [unavailable, unknown]`: niente falsi avvisi al riavvio di HA; costo: evento perso se l'entità passa da non disponibile proprio in quel momento.
+- Le automazioni a data singola la cui condizione non era vera restano attive ma inerti; quelle scattate restano disattivate. Si eliminano dall'app.
+- Non fatto: elencare o cancellare i promemoria a voce.

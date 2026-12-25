@@ -17,6 +17,8 @@ class FakeHA:
         self.events: list[dict] = []
         self.exposed: dict[str, dict] = {}
         self._fail: str | None = None
+        self.services: dict[str, dict] = {}  # get_services reply
+        self.response: dict | None = {"id": "r1"}  # for calls with return_response
         self.entity_registry: list[dict] = []
         self.devices: list[dict] = []
         self.areas: list[dict] = []
@@ -156,6 +158,10 @@ class FakeHA:
             else:
                 self.service_calls.append({"domain": m["domain"], "service": m["service"],
                                            "service_data": m.get("service_data", {})})
+                if m.get("return_response"):
+                    ok["result"] = {"context": {}, "response": self.response}
+        elif t == "get_services":
+            ok["result"] = self.services
         elif t == "homeassistant/expose_entity/list":
             ok["result"] = {"exposed_entities": self.exposed}
         elif t == "config/entity_registry/list":

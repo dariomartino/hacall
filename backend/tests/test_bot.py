@@ -80,6 +80,9 @@ class FakeHA:
     def all_states(self):
         return [self.get_state("lock.porta")]
 
+    async def command(self, msg):
+        return {}
+
     async def exposed_entities(self):
         return None
 
@@ -1225,3 +1228,10 @@ def test_system_prompt_outgoing_call_picks_up():
     assert "Dario sta chiamando casa" in prompt
     assert "Stai telefonando a Dario" not in prompt
     assert "Motivo della chiamata" not in prompt
+
+
+def test_prompt_reminders_only_with_echos():
+    now = datetime(2026, 12, 25, 9, 0)
+    assert "set_reminder" not in build_system_prompt(None, "T", "", [], now)
+    p = build_system_prompt(None, "T", "", [], now, reminder_devices=["echo_sala"], people=[_st("person.dario", "home")])
+    assert "set_reminder" in p and "echo_sala" in p and "person.dario (home)" in p

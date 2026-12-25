@@ -32,9 +32,9 @@ from pipecat.services.llm_service import LLMService
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
 
-from hacall import voice
+from hacall import reminders, voice
 from hacall.confirm_audio import ConfirmationTranscriber, TurnAudioRecorder, build_transcriber, feed_gate
-from hacall.ha import RADIATORS_OFF, HAClient, climate_kind
+from hacall.ha import RADIATORS_OFF, HAClient, HAError, climate_kind
 from hacall.push import Pusher
 from hacall.serializer import HACallSerializer, message_frame
 from hacall.settings import Settings, VoiceProfile, get_profile, profile_problems
@@ -103,9 +103,11 @@ def actions_note(actions: list[AllowedAction]) -> str:
 
 def build_system_prompt(persona: Persona | None, title: str, context: str,
                         states: list[dict], now: datetime, outgoing: bool = False,
-                        radiators_off: bool = False, actions: list[AllowedAction] = []) -> str:
+                        radiators_off: bool = False, actions: list[AllowedAction] = [],
+                        reminder_devices: list[str] = [], people: list[dict] = []) -> str:
     """outgoing: Dario called home, so the AI picks up instead of calling him.
-    radiators_off: the house is heated by the ACs (RADIATORS_OFF). actions: the scope's allowed_actions."""
+    radiators_off: the house is heated by the ACs (RADIATORS_OFF). actions: the scope's allowed_actions.
+    reminder_devices: Echos for set_reminder; people: person states, for "when I get home"."""
     tone = ("formale: dai del lei a Dario" if persona and persona.tone == "formale"
             else "informale: dai del tu a Dario")
     lines, climates = [], False
@@ -139,6 +141,10 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
         *(["- Adesso i termosifoni non sono in uso, anche se il loro stato è \"heat\": la casa si scalda con i "
            "climatizzatori, quindi un climatizzatore in \"heat\" sta riscaldando."]
           if climates and radiators_off else []),
+        *(["- Per un promemoria usa set_reminder, a un orario o quando succede qualcosa in casa. Se Dario non dice "
+           f"su quale Echo, chiediglielo ({', '.join(reminder_devices)}). Presenza in casa: "
+           + (", ".join(f"{p['entity_id']} ({p['state']})" for p in people) or "nessuna persona")
+           + ". Dopo, ripeti in breve cosa hai impostato."] if reminder_devices else []),
         "- Per le azioni critiche chiedi una conferma esplicita e aspetta la risposta di Dario.",
         "- Per chiedere conferma chiedi solo \"Confermi?\": non suggerire mai la parola da dire "
         "(mai \"dimmi sì\" o simili).",
@@ -293,6 +299,14 @@ def _fallback_for(settings: Settings, profile: VoiceProfile) -> VoiceProfile | N
     return None if profile_problems(settings, fallback) else fallback
 
 
+async def _reminder_devices(ha: HAClient) -> list[str]:
+    try:
+        return await reminders.devices(ha)
+    except HAError as e:  # the call works without reminders
+        log.warning("cannot list the Echos for reminders: %s", e)
+        return []
+
+
 async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope) -> str:
     """Run one accepted call WebSocket to the end; returns the end reason.
 
@@ -309,11 +323,14 @@ async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: Ca
         profile = get_profile(settings, call.voice_profile or (persona and persona.voice_profile))
     except KeyError:
         profile = get_profile(settings, None)
-    states = prompt_states(deps.ha.all_states(), settings, scope, await deps.ha.exposed_entities())
+    exposed, scope.reminder_devices = await asyncio.gather(deps.ha.exposed_entities(), _reminder_devices(deps.ha))
+    states = prompt_states(deps.ha.all_states(), settings, scope, exposed)
     prompt = build_system_prompt(persona, call.title, call.context, states, datetime.now(),
                                  outgoing=scope.outgoing, actions=scope.allowed_actions,
                                  radiators_off=(deps.ha.get_state(RADIATORS_OFF[0]) or {}).get("state")
-                                 == RADIATORS_OFF[1])
+                                 == RADIATORS_OFF[1],
+                                 reminder_devices=scope.reminder_devices,
+                                 people=[s for s in deps.ha.all_states() if s["entity_id"].startswith("person.")])
     fallback = _fallback_for(settings, profile)
     link = _Link()
     call.voice_profile = profile.name
