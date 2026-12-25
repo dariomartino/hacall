@@ -1,5 +1,6 @@
 """HA tools exposed to the voice LLM: read/act perimeter and spoken confirmation gate."""
 import asyncio
+import json
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -192,6 +193,7 @@ def _reminder_schema(devices: list[str]) -> FunctionSchema:
                                                    "not_home (persona fuori casa)"},
         "above": {"type": "number", "description": "Per i sensori numerici: sopra questo valore"},
         "below": {"type": "number", "description": "Per i sensori numerici: sotto questo valore"},
+        "for_minutes": {"type": "number", "description": "Solo se è così da tanti minuti"},
     }
     return FunctionSchema(
         name="set_reminder",
@@ -206,8 +208,7 @@ def _reminder_schema(devices: list[str]) -> FunctionSchema:
             "days": {"type": "string", "description": "Con time: once (default, la prossima volta), today, tomorrow, "
                                                       "AAAA-MM-GG, daily, weekdays, weekends o giorni come mon,wed"},
             "when": {"type": "object", "description": "L'evento da aspettare, invece dell'orario",
-                     "properties": {**check, "for_minutes": {
-                         "type": "number", "description": "Solo se resta così per tanti minuti"}},
+                     "properties": check,
                      "required": ["entity_id"]},
             "only_if": {"type": "array", "description": "Condizioni che devono essere tutte vere",
                         "items": {"type": "object", "properties": check, "required": ["entity_id"]}},
@@ -280,25 +281,33 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
             return
         await reply({"status": "executed"}, "executed", "Eseguito")
 
-    async def set_reminder(params: FunctionCallParams):
-        device = str(params.arguments.get("device"))
+    reminder_tasks: dict[str, asyncio.Task] = {}  # by arguments
+
+    async def do_set_reminder(args: dict, key: str) -> dict:
+        device = str(args.get("device"))
         svc = f"esphome.{device}{reminders.SUFFIX}"
-        on_action_start()
         try:
-            # shielded: Dario talking over the AI must not leave a half-created automation
-            result = await asyncio.shield(asyncio.ensure_future(
-                reminders.set_reminder(ha, policy.reminder_devices, params.arguments, datetime.now())))
+            result = await reminders.set_reminder(ha, policy.reminder_devices, args, datetime.now(), on_action_start)
+            event = ActionEvent("executed", svc, device, "Promemoria impostato")
         except reminders.ReminderError as e:
-            await on_action(ActionEvent("rejected", svc, device, "Promemoria non valido"))
-            await params.result_callback({"status": "rejected", "reason": str(e)})
-            return
+            result = {"status": "rejected", "reason": str(e)}
+            event = ActionEvent("rejected", svc, device, "Promemoria non valido")
         except HAError as e:
             log.warning("set_reminder on %s failed: %s", device, e)
-            await on_action(ActionEvent("failed", svc, device, "Promemoria non riuscito"))
-            await params.result_callback({"status": "failed", "error": str(e)})
-            return
-        await on_action(ActionEvent("executed", svc, device, "Promemoria impostato"))
-        await params.result_callback(result)
+            result = {"status": "failed", "error": str(e)}
+            event = ActionEvent("failed", svc, device, "Promemoria non riuscito")
+        if result["status"] != "executed":
+            reminder_tasks.pop(key, None)  # may be tried again
+        await on_action(event)
+        return result
+
+    async def set_reminder(params: FunctionCallParams):
+        # Own task: if Dario talks over the AI only this handler is cancelled. The reminder is still set
+        # and logged, and the same request made again gets its result instead of a duplicate.
+        key = json.dumps(params.arguments, sort_keys=True, default=str)
+        if key not in reminder_tasks:
+            reminder_tasks[key] = asyncio.create_task(do_set_reminder(dict(params.arguments), key))
+        await params.result_callback(await asyncio.shield(reminder_tasks[key]))
 
     async def end_call(params: FunctionCallParams):
         await params.result_callback({"status": "ending"})

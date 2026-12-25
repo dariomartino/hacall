@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from datetime import datetime
 
 import pytest
@@ -101,6 +103,15 @@ async def test_time_with_conditions(ha, fake_ha, days, condition, once):
 async def test_already_true_event_is_reported(ha):
     r = await remind(ha, when={"entity_id": "input_select.lavatrice", "state": "Piena"})
     assert "già vera" in r["warning"]
+    assert "già vera" in (await remind(ha, when={"entity_id": "sensor.temp", "above": 5}))["warning"]
+    assert "warning" not in await remind(ha, when={"entity_id": "sensor.temp", "above": 25})
+
+
+async def test_condition_duration(ha, fake_ha):
+    await remind(ha, time="20:00", only_if=[
+        {"entity_id": "binary_sensor.porta_lavatrice", "state": "off", "for_minutes": 10}])
+    assert only_config(fake_ha)["conditions"][1] == {
+        "condition": "state", "entity_id": "binary_sensor.porta_lavatrice", "state": "off", "for": {"seconds": 600}}
 
 
 @pytest.mark.parametrize("args, message", [
@@ -116,6 +127,8 @@ async def test_already_true_event_is_reported(ha):
     ({"when": {"entity_id": "input_select.lavatrice", "state": "Finita"}}, "Spenta, Piena"),
     ({"when": {"entity_id": "person.dario"}}, "serve state"),
     ({"when": "quando torno"}, "serve entity_id"),
+    ({"when": {"entity_id": "person.dario", "state": "home", "for_minutes": float("nan")}}, "positivo"),
+    ({"time": "18:00", "only_if": [{"entity_id": "sensor.temp", "above": 5, "for_minutes": 3}]}, "non vale"),
 ])
 async def test_refused(ha, fake_ha, args, message):
     with pytest.raises(ReminderError, match=message):
@@ -140,7 +153,7 @@ async def test_ha_rejecting_the_automation(ha, fake_ha):
 
 
 async def test_tool_reports_each_outcome(ha, fake_ha):
-    llm, events = FakeLLM(), []
+    llm, events, started = FakeLLM(), [], []
 
     async def on_action(ev):
         events.append((ev.status, ev.service))
@@ -150,7 +163,8 @@ async def test_tool_reports_each_outcome(ha, fake_ha):
 
     def register(devices):
         scope = CallScope(entities=[], allowed_actions=[], reminder_devices=devices)
-        return register_ha_tools(llm, ha, ToolPolicy(make_settings(), scope), ConfirmationGate(), on_action, on_end)
+        return register_ha_tools(llm, ha, ToolPolicy(make_settings(), scope), ConfirmationGate(), on_action, on_end,
+                                 lambda: started.append(1))
 
     assert "set_reminder" not in {t.name for t in register([]).standard_tools}
     assert "set_reminder" not in llm.handlers
@@ -158,6 +172,17 @@ async def test_tool_reports_each_outcome(ha, fake_ha):
     args = {"text": "Stendi", "device": "echo_sala"}
     assert (await llm.call("set_reminder", **args, in_minutes=5))["status"] == "executed"
     assert (await llm.call("set_reminder", **args))["status"] == "rejected"
+    assert len(started) == 1  # a refused request sent nothing: the fallback voice stays available
     fake_ha.fail_next_service("offline")
-    assert await llm.call("set_reminder", **args, in_minutes=5) == {"status": "failed", "error": "offline"}
+    assert await llm.call("set_reminder", **args, in_minutes=6) == {"status": "failed", "error": "offline"}
     assert events == [(s, "esphome.echo_sala_reminder_set") for s in ("executed", "rejected", "failed")]
+    # Dario talks over the AI: the handler is cancelled, the reminder is not; a retry does not duplicate it
+    before = len(fake_ha.service_calls)
+    task = asyncio.create_task(llm.call("set_reminder", **args, in_minutes=7))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert (await llm.call("set_reminder", **args, in_minutes=7))["status"] == "executed"
+    assert len(fake_ha.service_calls) == before + 1 and len(events) == 4

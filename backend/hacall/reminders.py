@@ -4,6 +4,7 @@ A plain time is kept by the Echo itself. Anything that depends on the house beco
 that sets the same reminder on the Echo when it fires.
 """
 import re
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 
 from hacall import automations
@@ -103,9 +104,33 @@ def _check(ha: HAClient, c, field: str) -> tuple[dict, bool]:
     return {"entity_id": eid, "state": state}, False
 
 
+def _for(c: dict, field: str) -> dict:
+    minutes = c.get("for_minutes")
+    if not minutes:
+        return {}
+    if isinstance(minutes, bool) or not isinstance(minutes, int | float) or not 0 < minutes <= 525600:
+        raise ReminderError(f"{field}: for_minutes deve essere un numero positivo")
+    return {"for": {"seconds": round(minutes * 60)}}
+
+
 def _condition(ha: HAClient, c, field: str) -> dict:
     keys, numeric = _check(ha, c, field)
-    return {"condition": "numeric_state" if numeric else "state", **keys}
+    lasting = _for(c, field)
+    if numeric and lasting:  # HA numeric_state conditions have no "for"
+        raise ReminderError(f"{field}: for_minutes non vale con above o below")
+    return {"condition": "numeric_state" if numeric else "state", **keys, **lasting}
+
+
+def _already_true(ha: HAClient, trigger: dict) -> bool:
+    """A trigger waits for a change: one that holds now fires only the next time."""
+    state = (ha.get_state(trigger["entity_id"]) or {}).get("state")
+    if "to" in trigger:
+        return state == trigger["to"]
+    try:
+        value = float(state)
+    except (TypeError, ValueError):
+        return False
+    return trigger.get("above", float("-inf")) < value < trigger.get("below", float("inf"))
 
 
 def _trigger(ha: HAClient, when) -> dict:
@@ -116,11 +141,7 @@ def _trigger(ha: HAClient, when) -> dict:
         # not_from: a restart or a dropout coming back is not the event Dario is waiting for
         t = {"trigger": "state", "entity_id": keys["entity_id"], "to": keys["state"],
              "not_from": ["unavailable", "unknown"]}
-    if minutes := when.get("for_minutes"):
-        if isinstance(minutes, bool) or not isinstance(minutes, int | float) or minutes < 0:
-            raise ReminderError("when: for_minutes deve essere un numero positivo")
-        t["for"] = {"seconds": round(minutes * 60)}
-    return t
+    return t | _for(when, "when")
 
 
 def _automation(ha: HAClient, device: str, text: str, args: dict,
@@ -150,8 +171,12 @@ def _automation(ha: HAClient, device: str, text: str, args: dict,
             "triggers": [trigger], "conditions": conditions, "actions": actions, "mode": "single"}
 
 
-async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime) -> dict:
-    """Set the reminder the AI asked for; raises ReminderError (nothing set) or HAError."""
+async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime,
+                       on_start: Callable[[], None] = lambda: None) -> dict:
+    """Set the reminder the AI asked for; raises ReminderError (nothing set) or HAError.
+
+    on_start runs once the request is valid, right before HA may act.
+    """
     # The text goes into an HA action, where braces would run as a template.
     text = re.sub(r"[{}]", "", args["text"]).strip()[:MAX_TEXT] if isinstance(args.get("text"), str) else ""
     if not text:
@@ -166,6 +191,7 @@ async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime
     if schedule and not args.get("only_if"):
         clock, day = schedule
         days = day.isoformat() if isinstance(day, date) else ",".join(day)
+        on_start()
         # return_response: without it HA does not report a reminder the Echo refused
         result = await ha.command({"type": "call_service", "domain": "esphome", "service": device + SUFFIX,
                                    "service_data": {"time": f"{clock:%H:%M}", "days": days, "label": text,
@@ -176,11 +202,12 @@ async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime
     config = _automation(ha, device, text, args, schedule)
     if err := await automations.validate(ha, config["triggers"], config["conditions"]):
         raise ReminderError(f"Home Assistant rifiuta la condizione: {err}")
+    on_start()
     await automations.create_automation(ha, config)
     out = {"status": "executed", "note": "quando scatta, l'Echo suona entro 1-2 minuti"}
     if schedule:
         out |= {"time": f"{schedule[0]:%H:%M}",
                 "days": schedule[1].isoformat() if isinstance(schedule[1], date) else ",".join(schedule[1])}
-    elif (ha.get_state(config["triggers"][0]["entity_id"]) or {}).get("state") == config["triggers"][0].get("to"):
+    elif _already_true(ha, config["triggers"][0]):
         out["warning"] = "la condizione è già vera adesso: il promemoria scatterà solo la prossima volta. Dillo a Dario"
     return out
