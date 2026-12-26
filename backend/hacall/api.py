@@ -23,6 +23,7 @@ from hacall.sentinel.engine import Sentinel
 from hacall.sentinel.registry import IGNORE_LABEL, load_registry, set_ignored
 from hacall.sentinel.triage import Triage
 from hacall.rulegen import DraftStore, RuleError, build_text_llm, generate_draft
+from hacall.reminders import Cleaner
 from hacall.settings import profile_problems
 from hacall.store import CallRecord, Device, Persona
 
@@ -119,6 +120,7 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         deps = await deps_factory()
         service = CallService(deps, no_answer_timeout)
         escalation = Escalation(deps, service, Timings.from_settings(deps.settings))
+        cleaner = Cleaner(deps.ha)
         sentinel = None
         try:
             try:
@@ -147,6 +149,7 @@ def create_app(deps_factory: Callable[[], Awaitable[Deps]],
         finally:
             if sentinel:
                 sentinel.close()
+            cleaner.close()
             escalation.close()
             service.close()
             try:

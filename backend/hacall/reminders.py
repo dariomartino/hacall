@@ -1,8 +1,11 @@
 """Spoken reminders on the Echos (TECHO5 firmware): at a time, or when something happens in the house.
 
 A plain time is kept by the Echo itself. Anything that depends on the house becomes an HA automation
-that sets the same reminder on the Echo when it fires.
+that sets the same reminder on the Echo when it fires. One-shot automations switch themselves off,
+and the Cleaner deletes them.
 """
+import asyncio
+import logging
 import re
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
@@ -10,12 +13,18 @@ from datetime import date, datetime, time, timedelta
 from hacall import automations
 from hacall.ha import HAClient, HAError
 
+log = logging.getLogger(__name__)
+
 SUFFIX = "_reminder_set"  # esphome.<node>_reminder_set(time, days, label, ring_on)
 MAX_TEXT = 200
 MAX_CANDIDATES = 15
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # date.weekday() order
 DAY_SETS = {"daily": WEEKDAYS, "weekdays": WEEKDAYS[:5], "weekends": WEEKDAYS[5:]}
 ON_OFF = frozenset({"binary_sensor", "switch", "light", "input_boolean"})
+ALIAS = "⏰ Promemoria · "
+# Last action of a one-shot reminder, and how the Cleaner recognises it.
+SELF_OFF = {"action": "automation.turn_off", "target": {"entity_id": "{{ this.entity_id }}"},
+            "data": {"stop_actions": False}}
 HIDDEN = ("input_text.", "text.")  # may hold secrets (the alarm code): never offered as candidates
 
 
@@ -150,24 +159,26 @@ def _automation(ha: HAClient, device: str, text: str, args: dict,
     if not isinstance(only_if, list):
         raise ReminderError("only_if deve essere una lista")
     conditions = [_condition(ha, c, "only_if") for c in only_if]
+    actions = [{"action": f"esphome.{device}{SUFFIX}",
+                "data": {"time": "in 1 minute", "days": "once", "label": text, "ring_on": ""}}]
     once = args.get("repeat") is not True
     if schedule:
         clock, day = schedule
         trigger = {"trigger": "time", "at": f"{clock:%H:%M}:00"}
         once = isinstance(day, date)
-        conditions.insert(0, {"condition": "template",
-                              "value_template": "{{ now().date().isoformat() == '%s' }}" % day.isoformat()}
-                          if once else {"condition": "time", "weekday": day})
+        if once:  # only_if moves into the actions: when it is false that day, the automation is over all the same
+            actions = [{"if": conditions, "then": actions}]
+            conditions = [{"condition": "template",
+                           "value_template": "{{ now().date().isoformat() == '%s' }}" % day.isoformat()}]
+        else:
+            conditions.insert(0, {"condition": "time", "weekday": day})
     else:
         trigger = _trigger(ha, args["when"])
-    actions = [{"action": f"esphome.{device}{SUFFIX}",
-                "data": {"time": "in 1 minute", "days": "once", "label": text, "ring_on": ""}}]
     if once:  # last, so a reminder the Echo missed (offline) stays armed
-        actions.append({"action": "automation.turn_off", "target": {"entity_id": "{{ this.entity_id }}"},
-                        "data": {"stop_actions": False}})
-    return {"alias": f"⏰ Promemoria · {text[:60]}",
+        actions.append(SELF_OFF)
+    return {"alias": f"{ALIAS}{text[:60]}",
             "description": f"Creato a voce in chiamata: \"{text}\" su {device}."
-                           + (" Si disattiva da solo dopo il primo avviso." if once else ""),
+                           + (" Si elimina da solo dopo il primo avviso." if once else ""),
             "triggers": [trigger], "conditions": conditions, "actions": actions, "mode": "single"}
 
 
@@ -200,7 +211,8 @@ async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime
             raise HAError("l'Echo non ha confermato il promemoria")
         return {"status": "executed", "time": f"{clock:%H:%M}", "days": days}
     config = _automation(ha, device, text, args, schedule)
-    if err := await automations.validate(ha, config["triggers"], config["conditions"]):
+    only_if = config["actions"][0].get("if", [])
+    if err := await automations.validate(ha, config["triggers"], config["conditions"] + only_if):
         raise ReminderError(f"Home Assistant rifiuta la condizione: {err}")
     on_start()
     await automations.create_automation(ha, config)
@@ -211,3 +223,46 @@ async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime
     elif _already_true(ha, config["triggers"][0]):
         out["warning"] = "la condizione è già vera adesso: il promemoria scatterà solo la prossima volta. Dillo a Dario"
     return out
+
+
+def _done(ha: HAClient, entity_id: str) -> bool:
+    """Off after having run: one switched off by hand before it ever fired is kept."""
+    st = ha.get_state(entity_id) or {}
+    return st.get("state") == "off" and bool((st.get("attributes") or {}).get("last_triggered"))
+
+
+async def delete_done(ha: HAClient) -> None:
+    """Delete the one-shot reminder automations that already did their job, and nothing else."""
+    for rule in await automations.list_rules(ha):
+        if not rule.entity_id or not rule.alias.startswith(ALIAS) or not _done(ha, rule.entity_id):
+            continue
+        config = await automations.get_rule_config(ha, rule.id)
+        if (config.get("actions") or [None])[-1] == SELF_OFF:
+            await automations.delete_rule(ha, rule.id)
+            log.info("deleted finished reminder %s", rule.entity_id)
+
+
+class Cleaner:
+    """Runs delete_done when an automation ends, and on every (re)connect for those that ended meanwhile."""
+
+    def __init__(self, ha: HAClient):
+        self._ha, self._wake = ha, asyncio.Event()
+        ha.add_state_listener(self._on_state)
+        ha.add_connect_listener(self._wake.set)
+        self._task = asyncio.create_task(self._run())
+
+    def _on_state(self, entity_id: str) -> None:
+        if entity_id.startswith("automation.") and _done(self._ha, entity_id):
+            self._wake.set()
+
+    async def _run(self) -> None:
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            try:
+                await delete_done(self._ha)
+            except Exception as e:  # HA busy or gone: the next wake-up retries
+                log.warning("reminder cleanup failed: %r", e)
+
+    def close(self) -> None:
+        self._task.cancel()

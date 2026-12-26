@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from hacall import reminders
+from hacall import automations, reminders
 from hacall.ha import HAClient, HAError
 from hacall.reminders import ReminderError, set_reminder
 from hacall.tools import CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
@@ -88,6 +88,38 @@ async def test_repeat_numeric_and_duration(ha, fake_ha):
     assert len(c["actions"]) == 1
 
 
+async def fire(ha, fake_ha, eid, state="off", last="2026-12-25T18:00:00+00:00"):
+    await fake_ha.set_state(eid, state, {"last_triggered": last})
+    await asyncio.sleep(0.1)
+
+
+async def test_only_finished_one_shot_reminders_are_deleted(ha, fake_ha):
+    cleaner = reminders.Cleaner(ha)
+    when = {"entity_id": "person.dario", "state": "home"}
+    for text, extra in (("Una", {}), ("Mai", {}), ("Sempre", {"repeat": True}), ("Persa", {})):
+        await remind(ha, text=text, when=when, **extra)
+    await automations.create_automation(ha, {"alias": "Altra regola", "actions": [reminders.SELF_OFF]})
+    eids = {c["alias"].split()[-1]: e["entity_id"] for e in fake_ha.entity_registry
+            for c in [fake_ha.automation_configs[e["unique_id"]]]}
+
+    def left():
+        return {c["alias"].split()[-1] for c in fake_ha.automation_configs.values()}
+
+    await fire(ha, fake_ha, eids["Una"], state="on")  # triggered, actions still running
+    assert "Una" in left()
+    await fire(ha, fake_ha, eids["Mai"], last=None)  # switched off by hand, never fired
+    await fire(ha, fake_ha, eids["Sempre"])
+    await fire(ha, fake_ha, eids["regola"])
+    await fire(ha, fake_ha, eids["Una"])
+    assert left() == {"Mai", "Sempre", "Persa", "regola"}
+    # finished while the add-on was away: caught on reconnect
+    fake_ha.add_state(eids["Persa"], "off", {"last_triggered": "2026-12-25T18:00:00+00:00"})
+    await fake_ha.drop_connections()
+    await asyncio.sleep(0.5)
+    assert left() == {"Mai", "Sempre", "regola"}
+    cleaner.close()
+
+
 @pytest.mark.parametrize("days, condition, once", [
     ("tomorrow", {"condition": "template", "value_template": "{{ now().date().isoformat() == '2026-12-26' }}"}, True),
     ("daily", {"condition": "time", "weekday": list(reminders.WEEKDAYS)}, False),
@@ -96,8 +128,13 @@ async def test_time_with_conditions(ha, fake_ha, days, condition, once):
     await remind(ha, time="20:00", days=days, only_if=[{"entity_id": "sensor.temp", "above": 5}])
     c = only_config(fake_ha)
     assert c["triggers"] == [{"trigger": "time", "at": "20:00:00"}]
-    assert c["conditions"] == [condition, {"condition": "numeric_state", "entity_id": "sensor.temp", "above": 5}]
-    assert (len(c["actions"]) == 2) is once
+    only_if = {"condition": "numeric_state", "entity_id": "sensor.temp", "above": 5}
+    if once:  # over that day even when only_if is false
+        assert c["conditions"] == [condition] and c["actions"][0]["if"] == [only_if]
+        assert c["actions"][0]["then"][0]["action"] == "esphome.echo_studio_reminder_set"
+        assert c["actions"][1:] == [reminders.SELF_OFF]
+    else:
+        assert c["conditions"] == [condition, only_if] and len(c["actions"]) == 1
 
 
 async def test_already_true_event_is_reported(ha):
@@ -110,7 +147,7 @@ async def test_already_true_event_is_reported(ha):
 async def test_condition_duration(ha, fake_ha):
     await remind(ha, time="20:00", only_if=[
         {"entity_id": "binary_sensor.porta_lavatrice", "state": "off", "for_minutes": 10}])
-    assert only_config(fake_ha)["conditions"][1] == {
+    assert only_config(fake_ha)["actions"][0]["if"][0] == {
         "condition": "state", "entity_id": "binary_sensor.porta_lavatrice", "state": "off", "for": {"seconds": 600}}
 
 

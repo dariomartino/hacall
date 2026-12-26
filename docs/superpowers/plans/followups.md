@@ -105,5 +105,5 @@ Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere n
 ## Promemoria a voce (2026-12-25)
 - Ruling: `set_reminder` non passa da `allowed_services` né dalla conferma: può solo far suonare un Echo.
 - Ruling: un evento usa `not_from: [unavailable, unknown]`: niente falsi avvisi al riavvio di HA; costo: evento perso se l'entità passa da non disponibile proprio in quel momento.
-- Le automazioni a data singola la cui condizione non era vera restano attive ma inerti; quelle scattate restano disattivate. Si eliminano dall'app.
+- Le automazioni a uso singolo si spengono da sole e l'add-on le elimina (`reminders.Cleaner`), anche se alla data scelta la condizione non era vera. Restano solo quelle spente a mano prima di scattare, quelle rinominate e quelle a data singola saltate perché HA era spento.
 - Non fatto: elencare o cancellare i promemoria a voce.
