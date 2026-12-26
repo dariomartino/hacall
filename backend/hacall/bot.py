@@ -39,7 +39,8 @@ from hacall.push import Pusher
 from hacall.serializer import HACallSerializer, message_frame
 from hacall.settings import Settings, VoiceProfile, get_profile, profile_problems
 from hacall.store import CallRecord, Persona, Store
-from hacall.tools import ActionEvent, AllowedAction, CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
+from hacall.tools import (SECRET_DOMAINS, ActionEvent, AllowedAction, CallScope, ConfirmationGate, ToolPolicy,
+                          register_ha_tools)
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ def prompt_states(states: list[dict], settings: Settings, scope: CallScope,
     With nothing exposed: those in an allowed service's domain, then readable_domains, so many
     sensors cannot push actionable entities past the cap.
     """
+    states = [s for s in states if s["entity_id"].split(".", 1)[0] not in SECRET_DOMAINS]
     if exposed:
         scoped = {e.strip().lower() for e in scope.entities}
         picked = ([s for s in states if s["entity_id"] in scoped]

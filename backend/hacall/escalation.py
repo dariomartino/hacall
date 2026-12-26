@@ -11,7 +11,7 @@ from hacall.bot import Deps
 from hacall.calls import CallService
 from hacall.push import alert_cancel_payload, alert_payload, missed_payload, result_payload
 from hacall.requests import LEVEL_RANK, MAX_LINKS, CallRequest, parse_request
-from hacall.tools import FORBIDDEN_DOMAINS
+from hacall.tools import ALWAYS_CRITICAL, FORBIDDEN_DOMAINS
 
 log = logging.getLogger(__name__)
 EVENT = "ha_voice_call_request"
@@ -43,13 +43,13 @@ def quiet_end(now: datetime, start: str, end: str) -> datetime | None:
 
 def eligible_actions(req: CallRequest, settings) -> list:
     """Actions "Gestisci tu" may run without a call: auto_ok, and neither the service nor the entity
-    may be in a critical or forbidden domain; service and entity domain must match."""
-    blocked = {d.strip().lower() for d in settings.critical_domains} | FORBIDDEN_DOMAINS
+    may be critical or in a forbidden domain; service and entity domain must match."""
+    blocked = {d.strip().lower() for d in settings.critical_domains} | ALWAYS_CRITICAL | FORBIDDEN_DOMAINS
     out = []
     for a in req.allowed_actions:
         sd = a.service.strip().lower().split(".")[0]
-        ed = a.entity_id.strip().lower().split(".")[0]
-        if a.auto_ok and sd == ed and sd not in blocked:
+        eid = a.entity_id.strip().lower()
+        if a.auto_ok and sd == eid.split(".")[0] and not {sd, eid} & blocked:
             out.append(a)
     return out
 

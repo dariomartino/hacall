@@ -548,6 +548,8 @@ async def test_handle_rejects_critical_and_mismatched_domains(env):
     acts = [A("light.turn_off", "light.a", auto_ok=True)]
     bad = [A("Cover.close_cover", "cover.g", auto_ok=True),  # critical service, mixed case
            A("light.turn_off", "lock.door", auto_ok=True),  # harmless service on a critical entity
+           A("switch.turn_on", "switch.serranda_garage", auto_ok=True),  # opens the house, whatever the options
+           A("automation.turn_off", "automation.a", auto_ok=True),
            A("light.turn_off", "switch.s", auto_ok=True)]  # domain mismatch
     r = CallRequest(id="x", title="t", context="", level="normale", dedupe_key="k", created_at=0,
                     allowed_actions=acts + bad)

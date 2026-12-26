@@ -127,9 +127,9 @@ class HAClient:
     async def fire_event(self, event_type: str, data: dict) -> None:
         await self._command({"type": "fire_event", "event_type": event_type, "event_data": data})
 
-    async def command(self, msg: dict):
+    async def command(self, msg: dict, timeout: float | None = None):
         """Any WS command (registries, validate_config, ...)."""
-        return await self._command(msg)
+        return await self._command(msg, timeout)
 
     def _rest_base(self) -> str:
         u = self._url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
@@ -150,7 +150,7 @@ class HAClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:  # ValueError: bad JSON body
             raise HAError(f"rest failed: {e}")
 
-    async def _command(self, msg: dict):
+    async def _command(self, msg: dict, timeout: float | None = None):
         if not self.connected or self._ws is None:
             raise HAError("not_connected")
         self._next_id += 1
@@ -163,7 +163,7 @@ class HAClient:
             except (ConnectionResetError, aiohttp.ClientError):
                 raise HAError("not_connected")
             try:
-                return await asyncio.wait_for(fut, self._cmd_timeout)
+                return await asyncio.wait_for(fut, timeout or self._cmd_timeout)
             except asyncio.TimeoutError:
                 raise HAError("timeout")
         finally:

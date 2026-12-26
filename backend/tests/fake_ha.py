@@ -173,8 +173,6 @@ class FakeHA:
             ok["result"] = {"exposed_entities": self.exposed}
         elif t == "config/entity_registry/list":
             ok["result"] = self.entity_registry
-        elif t == "config/entity_registry/get":
-            ok["result"] = next((e for e in self.entity_registry if e["entity_id"] == m["entity_id"]), None)
         elif t == "history/history_during_period":
             ok["result"] = {e: self.history[e] for e in m["entity_ids"] if e in self.history}
         elif t == "config/entity_registry/update":

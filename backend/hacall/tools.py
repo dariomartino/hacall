@@ -19,8 +19,7 @@ from hacall.settings import Settings
 
 log = logging.getLogger(__name__)
 
-# Never read through "visible": they may hold secrets (the alarm code) or stream tokens.
-UNREADABLE_DOMAINS = frozenset({"input_text", "text", "camera"})
+SECRET_DOMAINS = frozenset({"input_text", "text"})  # never told to the AI: they may hold the alarm code
 HIDDEN_ATTRIBUTES = frozenset({"access_token", "entity_picture"})
 REMINDER_RETRY = 60.0  # how long an interrupted set_reminder answers a retry instead of setting another
 # Keys HA reads as targets: model data must never widen a call beyond its entity_id.
@@ -172,8 +171,10 @@ class ToolPolicy:
 
     def can_read(self, entity_id: str) -> bool:
         domain = entity_id.split(".", 1)[0]
+        if domain in SECRET_DOMAINS:
+            return False
         return (entity_id in {e.strip().lower() for e in self._scope.entities} or domain in self._readable
-                or (entity_id in self._scope.visible and domain not in UNREADABLE_DOMAINS))
+                or (entity_id in self._scope.visible and domain != "camera"))
 
     def _scope_action(self, domain: str, service: str, entity_id: str) -> AllowedAction | None:
         return next((a for a in self._scope.allowed_actions
@@ -348,16 +349,23 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
         await on_action(event)
         return result
 
+    async def guarded(work: Callable[[dict], Awaitable[dict]], args: dict) -> dict:
+        try:
+            return await work(args)
+        except Exception as e:  # an escaped error would end the call
+            log.exception("%s failed", work.__name__)
+            return {"status": "failed", "error": type(e).__name__}
+
     async def once(params: FunctionCallParams, work: Callable[[dict], Awaitable[dict]]):
         # Own task: if Dario talks over the AI only this handler is cancelled. The work is still done
         # and logged, and the same request made again gets its result instead of a duplicate.
         key = work.__name__ + json.dumps(params.arguments, sort_keys=True, default=str)
         if key not in tasks:
             def finished(t: asyncio.Task) -> None:
-                if t.cancelled() or t.exception() or t.result()["status"] != "executed":
+                if t.cancelled() or t.result()["status"] != "executed":
                     tasks.pop(key, None)  # may be tried again
 
-            tasks[key] = asyncio.create_task(work(dict(params.arguments)))
+            tasks[key] = asyncio.create_task(guarded(work, dict(params.arguments)))
             tasks[key].add_done_callback(finished)
         task = tasks[key]
         try:
@@ -376,12 +384,14 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
     async def schedule_action(params: FunctionCallParams):
         await once(params, do_schedule_action)
 
-    async def list_reminders(params: FunctionCallParams):
+    async def do_list_reminders(_: dict) -> dict:
         try:
-            result = await reminders.list_all(ha, policy.reminder_devices)
+            return await reminders.list_all(ha, policy.reminder_devices)
         except HAError as e:
-            result = {"error": str(e)}
-        await params.result_callback(result)
+            return {"error": str(e)}
+
+    async def list_reminders(params: FunctionCallParams):
+        await params.result_callback(await guarded(do_list_reminders, {}))
 
     async def do_delete_reminder(args: dict) -> dict:
         item_id = args.get("id")
@@ -399,13 +409,15 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
     async def delete_reminder(params: FunctionCallParams):
         await once(params, do_delete_reminder)
 
-    async def read_info(params: FunctionCallParams):
+    async def do_read_info(args: dict) -> dict:
         try:
-            result = await info.read(ha, policy.visible, policy.can_read, params.arguments, datetime.now())
+            return await info.read(ha, policy.visible, policy.can_read, args, datetime.now())
         except (info.InfoError, HAError) as e:
-            log.info("read_info %s: %s", params.arguments.get("kind"), e)
-            result = {"error": str(e)}
-        await params.result_callback(result)
+            log.info("read_info %s: %s", args.get("kind"), e)
+            return {"error": str(e)}
+
+    async def read_info(params: FunctionCallParams):
+        await params.result_callback(await guarded(do_read_info, params.arguments))
 
     async def end_call(params: FunctionCallParams):
         await params.result_callback({"status": "ending"})
@@ -449,7 +461,7 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
             name="read_info",
             description=("Legge informazioni di casa: weather (previsioni dei prossimi giorni), weather_hours (prossime "
                          "24 ore), calendar (impegni), todo (liste, es. la spesa), history (cambi di stato passati di "
-                         "un'entità), camera (descrive cosa vede ora una telecamera: può volerci fino a mezzo minuto, "
+                         "un'entità), camera (descrive cosa vede ora una telecamera: ci vuole qualche secondo, "
                          "avvisa Dario prima di usarlo)."),
             properties={
                 "kind": {"type": "string", "enum": list(info.KINDS)},

@@ -12,7 +12,8 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
     - `escalation.py`: notify-then-call;
     - `requests.py`: parses `ha_voice_call_request`;
     - `automations.py`: HA automation config and labels;
-    - `reminders.py`: spoken reminders on Echos, speakers and phones (native on a TECHO5 Echo at a time, else an HA automation; `Cleaner` deletes finished one-shot ones);
+    - `reminders.py`: spoken reminders on Echos, speakers and phones (native on a TECHO5 Echo at a time, else an HA automation; `Cleaner` deletes finished one-shot ones), scheduled actions, list and delete;
+    - `info.py`: read-only questions (weather, calendar, lists, history, camera description);
     - `ha.py`: the HA WS/REST client;
     - `api.py`: routes and lifespan;
     - `rulegen.py`: turns the app's free-text request into an HA automation (LLM);
@@ -47,6 +48,7 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
 - 0.7.0 live since 2026-12-01: optional `links` on call requests (buttons on the incoming-call notification; the doorbell automation uses `app://com.oceanwing.battery.cam`). Eufy Security integration installed; automations/dashboards use the Eufy cameras (`camera.*_*`), while the Hup app keeps the generic ones on purpose.
 - 0.8.0 live since 2026-12-01: "Chiama casa" (POST /api/calls/outgoing, app button, home-screen widget, 2 ringback rings, AI picks up). Android Auto (app only, same day): car screen with "Chiama casa" (Car App Library 1.7.0, CALLING category) and calls mirrored to Core-Telecom 1.0.1 only while projecting. Untested in the car; docs say a sideloaded car app may not show on a real car (Play internal track needed). Compose pinned to 1.6.6 via lifecycle 2.8.2.
 - 0.8.1 released 2026-12-22: Sentinel calls may turn off the reported climates; ACs (`cool` in `hvac_modes`) told apart from radiators, which are ignored while `input_select.stato_clima` is "Freddo" (ACs heat the house). `allowed_services` is broad at Dario's request, so openers (`ALWAYS_CRITICAL` in `tools.py`: lock, alarm, buttons, gate and garage switches) always need the spoken confirmation; add any new opener there. Never allow `automation.trigger` or `input_text.*` (they bypass the gate / hold the alarm code). To test live: turning off an AC in a call.
+- 0.9.0 released 2026-12-26: spoken reminders on Echos, speakers, phones or as a call; scheduled actions; list/delete; weather, calendar, shopping list, history, landing camera (picture goes to Google through `ai_task`). The call AI sees the entities exposed to Assist plus the HA label "Chiamata: visibile"; never put lock or alarm in Assist for this. `automation` is in `ALWAYS_CRITICAL`. To test live: all of it by voice, and an announcement on a Google Home.
 - Weekly cap effectively off: add-on option `sentinel_max_calls_per_week` set to 1000 on 2026-11-29 at Dario's request (`0` would make every normal alert info-only).
 - Open follow-ups and accepted rulings: `docs/superpowers/plans/followups.md`.
 - Dropped on 2026-11-26: publishing an English, de-personalized fork (too much effort; Firebase setup per user is the hard part).

@@ -367,8 +367,8 @@ async def test_schedule_action(ha, fake_ha):
     assert r["status"] == "executed" and r["time"]
     c = only_config(fake_ha)
     assert c["alias"] == "⏳ Azione · light.turn_off su Luce sala"
-    assert c["actions"] == [{"action": "light.turn_off", "data": {"transition": 2, "entity_id": "light.sala"}},
-                            reminders.SELF_OFF]
+    assert c["actions"] == [{"action": "light.turn_off", "data": {"transition": 2, "entity_id": "light.sala"},
+                             "continue_on_error": True}, reminders.SELF_OFF]
     assert not fake_ha.service_calls  # nothing now
     assert events == [("executed", "light.turn_off", "light.sala")]
     # the Cleaner removes it once done, like a reminder

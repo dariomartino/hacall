@@ -23,7 +23,7 @@ Add-on per Home Assistant che ti **chiama sul telefono** (chiamata vera, con squ
 | `voice_profiles` | Lista di profili voce, vedi "Scegliere la voce" |
 | `fallback_voice_profile` | Facoltativo: profilo di riserva, deve esistere in `voice_profiles` |
 | `default_voice_profile` | Nome del profilo usato di default (deve esistere in `voice_profiles`) |
-| `critical_domains` | Domini o `entity_id` che chiedono conferma vocale prima dell'azione (default: `lock`, `alarm_control_panel`, `valve`, `cover`). Serratura, allarme, pulsanti, cancello e garage la chiedono sempre, anche se non sono in elenco |
+| `critical_domains` | Domini o `entity_id` che chiedono conferma vocale prima dell'azione (default: `lock`, `alarm_control_panel`, `valve`, `cover`). Serratura, allarme, pulsanti, automazioni, cancello e garage la chiedono sempre, anche se non sono in elenco |
 | `readable_domains` | Domini aggiuntivi leggibili dall'AI |
 | `allowed_services` | Servizi HA che l'AI può chiamare, formato `dominio.servizio` |
 | `pairing_code` | Codice di associazione app; se vuoto ne viene generato uno di 8 cifre e salvato |
@@ -369,7 +369,7 @@ Annullare "Non segnalare più":
 
 ### Cosa vede l'AI
 
-Le entità elencate all'AI sono quelle esposte ad Assist (Impostazioni → Assistenti vocali → Esponi); se non ne hai esposta nessuna, vale `allowed_services`/`readable_domains`. Le azioni restano comunque limitate ad `allowed_services` (più le `allowed_actions` della singola regola) e i domini critici chiedono sempre conferma vocale.
+Le entità elencate all'AI sono quelle esposte ad Assist (Impostazioni → Assistenti vocali → Esponi), più quelle con l'etichetta "Chiamata: visibile"; se non ne hai esposta nessuna, vale `allowed_services`/`readable_domains`. Le azioni restano comunque limitate ad `allowed_services` (più le `allowed_actions` della singola regola) e i domini critici chiedono sempre conferma vocale.
 
 ## Creare una regola dall'app
 
@@ -393,6 +393,7 @@ In chiamata puoi chiedere un promemoria su qualunque dispositivo in grado di dar
 | Echo con firmware TECHO5 (hanno l'azione `esphome.<nome>_reminder_set`) | Suona, legge il testo e lo lascia sullo schermo finché non lo tocchi. Può fare anche da **sveglia**, che suona finché non la spegni |
 | Google Home e Nest, soundbar, TV, tablet con Fully Kiosk | Legge il testo una volta, tramite `script.notifica`, che manda anche una notifica al telefono. Serve quello script, con il campo `altoparlanti` |
 | Telefono, orologio e tablet con l'app di Home Assistant | Notifica ad alta priorità |
+| Telefonata | La casa ti chiama subito, anche nelle ore di silenzio: "chiamami se la porta resta aperta 10 minuti" |
 
 Home Assistant non può creare le sveglie native di Google Home. Gli Echo con firmware Amazon non sono supportati. Un dispositivo non disponibile all'inizio della chiamata non viene proposto.
 
@@ -400,7 +401,23 @@ Home Assistant non può creare le sveglie native di Google Home. Gli Echo con fi
 - **Quando succede qualcosa**: "quando torno a casa ricordami di svuotare la lavatrice, se è ancora piena". Crea un'automazione "⏰ Promemoria · ..." con l'etichetta `ha_voice_call`, quindi la vedi e la elimini dalle regole nell'app. Dopo il primo avviso si elimina da sola, a meno che tu non chieda di ripeterla. Lo stesso vale se a quell'orario la condizione non è vera. L'Echo suona entro 1-2 minuti dall'evento.
 - **A un orario, con condizioni**: "domani alle 20 ricordami di chiudere, se la finestra è aperta". Anche questa è un'automazione.
 
-I promemoria non passano da `allowed_services` e non chiedono conferma. A voce si possono creare, non elencare o cancellare.
+I promemoria non passano da `allowed_services` e non chiedono conferma.
+
+**Azioni programmate**: "spegni la luce tra 20 minuti", "quando esco spegni il clima". Funzionano come i promemoria, con un'automazione "⏳ Azione · ..." che si elimina da sola. Valgono solo i servizi in `allowed_services`. Le azioni critiche (serratura, allarme, cancello, garage, e i `critical_domains` come le tapparelle) non si possono programmare, perché quando scattano nessuno può confermare.
+
+**Elencare e cancellare**: "che promemoria ho?", "cancella quello delle 18". Comprende anche i promemoria e le sveglie messi sugli Echo in altri modi, ma mai le altre automazioni di casa.
+
+## Altre domande in chiamata
+
+| Domanda | Cosa serve |
+|---|---|
+| "Che tempo fa domani?" | Un'entità `weather` visibile |
+| "Che impegni ho questa settimana?" | Un'entità `calendar` visibile |
+| "Cosa c'è nella lista della spesa?" | Un'entità `todo` visibile |
+| "Da quanto è aperta la porta?", "Quando si è aperta ieri?" | L'entità visibile. Lo storico copre al massimo 7 giorni per domanda |
+| "Chi c'è sul pianerottolo?" | Una `camera` visibile e un'entità `ai_task`. **L'immagine viene inviata al servizio AI dietro `ai_task`** (per esempio Google): rendi visibili solo le telecamere per cui ti va bene |
+
+"Visibile" vuol dire esposta ad Assist, oppure con l'etichetta **Chiamata: visibile** (creala in Impostazioni → Aree, etichette e zone, e assegnala alle entità). L'etichetta serve per ciò che non vuoi comandare parlando agli Echo o ad altri assistenti di casa, come serratura e allarme. L'AI non legge mai `input_text` e `text`, nemmeno con l'etichetta, perché possono contenere codici.
 
 ## Sentinel: quando la casa ti chiama da sola
 

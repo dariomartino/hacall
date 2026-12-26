@@ -106,17 +106,17 @@ Raccolti dalle revisioni della Fase 1 (branch phase1-real-call). Da riprendere n
 - Ruling: `set_reminder` non passa da `allowed_services` né dalla conferma: può solo far suonare un Echo.
 - Ruling: un evento usa `not_from: [unavailable, unknown]`: niente falsi avvisi al riavvio di HA; costo: evento perso se l'entità passa da non disponibile proprio in quel momento.
 - Le automazioni a uso singolo si spengono da sole e l'add-on le elimina (`reminders.Cleaner`), anche se alla data scelta la condizione non era vera. Restano solo quelle spente a mano prima di scattare, quelle rinominate e quelle a data singola saltate perché HA era spento.
-- Non fatto: elencare o cancellare i promemoria a voce.
 - Ruling: gli altoparlanti passano da `script.notifica` (convenzione di casa), quindi arriva anche la notifica sul telefono: se l'annuncio fallisce l'avviso non va perso.
 - Ruling: la sveglia (`alarm`) solo sugli Echo TECHO5: HA non può creare sveglie native di Google Home, e un annuncio letto una volta non sveglia. `alarm_set` non segnala un rifiuto, quindi si rilegge `alarms_list`.
 - Accettato: un promemoria già scattato ma fallito (Echo spento), se poi viene disattivato a mano, viene eliminato.
 
-## Cose che si possono chiedere a voce e non funzionano (analisi 2026-12-26, da decidere)
-1. Scene, Buonanotte, allarme, gruppi di serrande, lavasciuga: servizi permessi ma entità non esposte ad Assist, quindi l'AI non ne conosce l'id. Solo configurazione. Prima di esporre automazioni, rendere `automation` critico.
-2. `get_state` legge solo `readable_domains` e le entità della chiamata: aprire a quelle esposte (mai `input_text`, `text`, `camera`) e aggiungere `last_changed`.
-3. `read_info`: previsioni, calendario, lista della spesa (azioni con risposta, elenco fisso).
-4. `schedule_action`: azioni ritardate o a evento, riusando promemoria e `Cleaner`; mai azioni critiche.
-5. "Chiamami se...": promemoria con destinazione chiamata (`ha_voice_call_request`).
-6. Elencare e cancellare promemoria e sveglie.
-7. Storico ("quando si è aperta la porta ieri?").
-8. Descrizione delle telecamere (le immagini andrebbero a Google).
+## Più cose da chiedere a voce (2026-12-26)
+- Ruling: le entità per l'AI arrivano da Assist più l'etichetta "Chiamata: visibile", non da nuove esposizioni ad Assist: chiunque parli a un Echo potrebbe comandare serratura e allarme. Costo: un'etichetta da assegnare a mano alle entità nuove.
+- Ruling: `automation` è sempre critico: spegnerne una può togliere una protezione.
+- Ruling: `schedule_action` rifiuta le azioni critiche, quindi anche le tapparelle (`cover` è in `critical_domains`): quando scatta nessuno può confermare.
+- Ruling: la telefonata promemoria è `urgente`: l'ha chiesta Dario, quindi ignora le ore di silenzio.
+- Ruling: telecamere solo con etichetta o esposizione; oggi solo `camera.pianerottolo` (generica, RTSP in diretta). La Eufy `camera.esterno_pianerottolo` il 2026-12-26 non avviava lo stream P2P (errore 500) e non dava immagini.
+- `input_text` e `text` mai leggibili, neanche nello storico.
+- Non fatto: etichettare i `media_player` (molti doppioni tra cast, Music Assistant e TV).
+- Un'azione programmata che fallisce non riprova (`continue_on_error`). Una a data singola saltata perché HA era spento resta attiva ma non scatta più: va eliminata a voce o dall'app.
+- Da fare: una richiesta di chiamata (anche una telefonata promemoria) che arriva nei pochi secondi del saluto finale viene unita alla chiamata che si chiude e si perde (`add_to_call` mentre `state.ending`).

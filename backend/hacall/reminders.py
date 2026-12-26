@@ -383,7 +383,8 @@ async def schedule_action(ha: HAClient, svc: str, data: dict, args: dict, now: d
     entity_id = data["entity_id"]
     name = ((ha.get_state(entity_id) or {}).get("attributes") or {}).get("friendly_name") or entity_id
     what = f"{svc} su {name}"
-    return await _create(ha, [{"action": svc, "data": data}], f"{ACTION_ALIAS}{what}"[:80], what, args, schedule, now,
+    # an action that fails must not stay armed for the next event
+    return await _create(ha, [{"action": svc, "data": data, "continue_on_error": True}], f"{ACTION_ALIAS}{what}"[:80], what, args, schedule, now,
                          on_start)
 
 
@@ -420,7 +421,7 @@ async def delete(ha: HAClient, known: dict[str, str], item_id) -> None:
         await automations.delete_rule(ha, item_id)
         return
     await ha.call_service("esphome", echo + "_alarm_delete_id", {"id": alarm_id})
-    if any(a["id"] == alarm_id for a in await _echo_list(ha, echo)):  # the action does not report a refusal
+    if any(str(a["id"]) == alarm_id for a in await _echo_list(ha, echo)):  # the action does not report a refusal
         raise HAError("l'Echo non l'ha eliminato")
 
 

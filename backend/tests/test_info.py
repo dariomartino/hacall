@@ -1,9 +1,9 @@
-import asyncio
 from datetime import datetime
 
 import pytest
 
 from hacall import automations, info
+from hacall.bot import prompt_states
 from hacall.ha import HAClient, HAError
 from hacall.tools import CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
 from tests.fake_ha import TOKEN
@@ -90,31 +90,16 @@ async def test_refused(ha, fake_ha, args, message):
     assert not fake_ha.service_calls
 
 
-async def test_camera(ha, fake_ha, monkeypatch):
-    monkeypatch.setattr(info, "CAMERA_WAITS", (0, 0))
-    fake_ha.entity_registry = [{"entity_id": "camera.scale", "platform": "generic"},
-                               {"entity_id": "camera.porta", "platform": "eufy_security"}]
+async def test_camera(ha, fake_ha):
     fake_ha.responses["ai_task.generate_data"] = {"data": "Una scala vuota."}
     r = await ask(ha, "camera", entity_id="camera.scale", question="c'è qualcuno?")
     assert r["description"] == "Una scala vuota."
     (call,) = fake_ha.service_calls
     assert call["service_data"]["attachments"][0]["media_content_id"] == "media-source://camera/camera.scale"
     assert "c'è qualcuno?" in call["service_data"]["instructions"]
-    # an Eufy camera sleeps: stream on, a few tries, stream off even when it never answers
-    fake_ha.service_calls.clear()
     fake_ha.responses["ai_task.generate_data"] = "Unable to get image"
     with pytest.raises(HAError, match="image"):
         await ask(ha, "camera", entity_id="camera.porta")
-    assert [c["service"] for c in fake_ha.service_calls] == [
-        "start_p2p_livestream", "generate_data", "generate_data", "stop_p2p_livestream"]
-    # and when Dario interrupts
-    fake_ha.service_calls.clear()
-    monkeypatch.setattr(info, "CAMERA_WAITS", (30,))
-    task = asyncio.create_task(ask(ha, "camera", entity_id="camera.porta"))
-    await asyncio.sleep(0.1)
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    assert [c["service"] for c in fake_ha.service_calls] == ["start_p2p_livestream", "stop_p2p_livestream"]
 
 
 async def test_visible_entities_come_from_the_label(ha, fake_ha):
@@ -137,3 +122,9 @@ async def test_tools_read_visible_entities_but_no_secrets(ha):
     assert await llm.call("get_state", entity_id="input_text.codice") == {"error": "not_allowed"}
     assert await llm.call("get_state", entity_id="camera.porta") == {"error": "not_allowed"}
     assert "leggibile" in (await llm.call("read_info", kind="history", entity_id="input_text.codice"))["error"]
+    # nor through the call's own entities, readable_domains or the prompt
+    scope.entities.append("input_text.codice")
+    assert not ToolPolicy(make_settings(readable_domains=["input_text"]), scope).can_read("input_text.codice")
+    assert "input_text.codice" not in [s["entity_id"] for s in prompt_states(ha.all_states(), make_settings(), scope, VISIBLE)]
+    # an unexpected error is an answer, not the end of the call
+    assert await llm.call("read_info", kind="calendar", date="9999-12-31") == {"status": "failed", "error": "OverflowError"}
