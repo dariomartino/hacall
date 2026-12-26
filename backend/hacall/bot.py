@@ -104,10 +104,10 @@ def actions_note(actions: list[AllowedAction]) -> str:
 def build_system_prompt(persona: Persona | None, title: str, context: str,
                         states: list[dict], now: datetime, outgoing: bool = False,
                         radiators_off: bool = False, actions: list[AllowedAction] = [],
-                        reminder_devices: list[str] = [], people: list[dict] = []) -> str:
+                        reminder_devices: dict[str, str] = {}, people: list[dict] = []) -> str:
     """outgoing: Dario called home, so the AI picks up instead of calling him.
     radiators_off: the house is heated by the ACs (RADIATORS_OFF). actions: the scope's allowed_actions.
-    reminder_devices: Echos for set_reminder; people: person states, for "when I get home"."""
+    reminder_devices: devices for set_reminder, with their description; people: person states, for "when I get home"."""
     tone = ("formale: dai del lei a Dario" if persona and persona.tone == "formale"
             else "informale: dai del tu a Dario")
     lines, climates = [], False
@@ -141,8 +141,11 @@ def build_system_prompt(persona: Persona | None, title: str, context: str,
         *(["- Adesso i termosifoni non sono in uso, anche se il loro stato è \"heat\": la casa si scalda con i "
            "climatizzatori, quindi un climatizzatore in \"heat\" sta riscaldando."]
           if climates and radiators_off else []),
-        *(["- Per un promemoria usa set_reminder, a un orario o quando succede qualcosa in casa. Se Dario non dice "
-           f"su quale Echo, chiediglielo ({', '.join(reminder_devices)}). Presenza in casa: "
+        *(["- Per un promemoria usa set_reminder, a un orario o quando succede qualcosa in casa. Dispositivi: "
+           + "; ".join(f"{d} — {label}" for d, label in reminder_devices.items())
+           + ". Se Dario non dice su quale, chiediglielo, proponendone due o tre senza elencarli tutti. Gli Echo "
+           "suonano e tengono il promemoria sullo schermo; gli altoparlanti lo leggono una volta sola; i telefoni "
+           "ricevono una notifica. Presenza in casa: "
            + (", ".join(f"{p['entity_id']} ({p['state']})" for p in people) or "nessuna persona")
            + ". Dopo, ripeti in breve cosa hai impostato."] if reminder_devices else []),
         "- Per le azioni critiche chiedi una conferma esplicita e aspetta la risposta di Dario.",
@@ -299,12 +302,12 @@ def _fallback_for(settings: Settings, profile: VoiceProfile) -> VoiceProfile | N
     return None if profile_problems(settings, fallback) else fallback
 
 
-async def _reminder_devices(ha: HAClient) -> list[str]:
+async def _reminder_devices(ha: HAClient) -> dict[str, str]:
     try:
         return await reminders.devices(ha)
     except HAError as e:  # the call works without reminders
-        log.warning("cannot list the Echos for reminders: %s", e)
-        return []
+        log.warning("cannot list the devices for reminders: %s", e)
+        return {}
 
 
 async def run_call(websocket: WebSocket, call: CallRecord, deps: Deps, scope: CallScope) -> str:

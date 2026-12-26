@@ -1233,5 +1233,5 @@ def test_system_prompt_outgoing_call_picks_up():
 def test_prompt_reminders_only_with_echos():
     now = datetime(2026, 12, 25, 9, 0)
     assert "set_reminder" not in build_system_prompt(None, "T", "", [], now)
-    p = build_system_prompt(None, "T", "", [], now, reminder_devices=["echo_sala"], people=[_st("person.dario", "home")])
+    p = build_system_prompt(None, "T", "", [], now, reminder_devices={"echo_sala": "Echo Sala"}, people=[_st("person.dario", "home")])
     assert "set_reminder" in p and "echo_sala" in p and "person.dario (home)" in p

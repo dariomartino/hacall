@@ -1,7 +1,8 @@
-"""Spoken reminders on the Echos (TECHO5 firmware): at a time, or when something happens in the house.
+"""Reminders on any device that can give one: at a time, or when something happens in the house.
 
-A plain time is kept by the Echo itself. Anything that depends on the house becomes an HA automation
-that sets the same reminder on the Echo when it fires. One-shot automations switch themselves off,
+Devices: the Echos with TECHO5 firmware, speakers (Google Home, soundbar, TV: read aloud through
+script.notifica) and phones, watches and tablets (notification). A plain time on an Echo is kept by the
+Echo itself. Everything else becomes an HA automation that gives the reminder when it fires. One-shot automations switch themselves off,
 and the Cleaner deletes them.
 """
 import asyncio
@@ -16,8 +17,13 @@ from hacall.ha import HAClient, HAError
 log = logging.getLogger(__name__)
 
 SUFFIX = "_reminder_set"  # esphome.<node>_reminder_set(time, days, label, ring_on)
+ALARM = "_alarm_set"  # esphome.<node>_alarm_set(time, days, label): rings until stopped
+SPEAK_SCRIPT = "notifica"  # Dario's one script for house announcements; it also notifies the phone
+SPEAKER_FEATURES = 512 | 4  # media_player PLAY_MEDIA and VOLUME_SET
+LIST_TIMEOUT = 3.0  # the registries must not hold up the start of a call
 MAX_TEXT = 200
 MAX_CANDIDATES = 15
+MIN_LEAD = timedelta(seconds=20)  # creating the automation takes a few seconds: the time must not pass meanwhile
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # date.weekday() order
 DAY_SETS = {"daily": WEEKDAYS, "weekdays": WEEKDAYS[:5], "weekends": WEEKDAYS[5:]}
 ON_OFF = frozenset({"binary_sensor", "switch", "light", "input_boolean"})
@@ -32,10 +38,77 @@ class ReminderError(Exception):
     """Refused; the message is Italian and tells the AI what to fix."""
 
 
-async def devices(ha: HAClient) -> list[str]:
-    """ESPHome nodes that can hold a reminder, e.g. echo_studio."""
-    services = (await ha.command({"type": "get_services"}) or {}).get("esphome", {})
-    return sorted(s.removesuffix(SUFFIX) for s in services if s.endswith(SUFFIX))
+def is_echo(device: str) -> bool:
+    return "." not in device  # an ESPHome node; the others are media_player.x or notify.x
+
+
+async def devices(ha: HAClient) -> dict[str, str]:
+    """What can give a reminder, with a description for the AI: Echos, speakers, phones."""
+    services = await ha.command({"type": "get_services"}) or {}
+    echos = sorted(s.removesuffix(SUFFIX) for s in services.get("esphome", {}) if s.endswith(SUFFIX))
+    found = {e: e.replace("_", " ").title() for e in echos}
+    if "altoparlanti" in ((services.get("script", {}).get(SPEAK_SCRIPT) or {}).get("fields") or {}):
+        try:
+            async with asyncio.timeout(LIST_TIMEOUT):
+                found |= await _speakers(ha)
+        except (HAError, TimeoutError) as e:
+            log.warning("cannot list the speakers for reminders: %r", e)
+    for s in sorted(services.get("notify", {})):
+        if s.startswith("mobile_app_"):
+            found[f"notify.{s}"] = "notifica su " + s.removeprefix("mobile_app_").replace("_", " ")
+    return found
+
+
+async def _speakers(ha: HAClient) -> dict[str, str]:
+    entities, registry, areas = await asyncio.gather(*(
+        ha.command({"type": f"config/{r}_registry/list"}) for r in ("entity", "device", "area")))
+    by_id = {d["id"]: d for d in registry}
+    area_names = {a["area_id"]: a["name"] for a in areas}
+    same: dict[str, list[tuple[str, str, dict]]] = {}
+    # Music Assistant repeats the Cast speakers under the same unique_id, sometimes with a better name.
+    for e in sorted(entities, key=lambda e: (e.get("platform") == "music_assistant", e["entity_id"])):
+        st = ha.get_state(e["entity_id"])
+        # alexa_media cannot play a TTS file
+        if not e["entity_id"].startswith("media_player.") or not st or e.get("platform") == "alexa_media":
+            continue
+        device, attrs = by_id.get(e.get("device_id")) or {}, st.get("attributes") or {}
+        features = int(attrs.get("supported_features") or 0)
+        if (st["state"] == "unavailable" or features & SPEAKER_FEATURES != SPEAKER_FEATURES
+                or device.get("manufacturer") == "TECHO5"):  # the Echos are offered as such
+            continue
+        area = area_names.get(e.get("area_id") or device.get("area_id"))
+        same.setdefault(e.get("unique_id") or e["entity_id"], []).append(
+            (e["entity_id"], (attrs.get("friendly_name") or e["entity_id"]).strip(),
+             {"model": device.get("model"), "area": area}))
+    out = {}
+    for group in same.values():
+        names = " / ".join(dict.fromkeys(name for _, name, _ in group))
+        details = [next((i[k] for _, _, i in group if i[k]), None) for k in ("model", "area")]
+        out[group[0][0]] = f"{names} ({', '.join(d for d in details if d) or 'altoparlante'})"
+    return out
+
+
+def service(device: str, alarm: bool = False) -> str:
+    """The HA action that gives the reminder there."""
+    if is_echo(device):
+        return f"esphome.{device}{ALARM if alarm else SUFFIX}"
+    return f"script.{SPEAK_SCRIPT}" if device.startswith("media_player.") else device
+
+
+def _give(device: str, text: str) -> list[dict]:
+    """Automation actions that give the reminder now."""
+    if is_echo(device):
+        # Without asking for the response HA does not report a refusal; the error keeps the automation alive.
+        return [{"action": service(device), "response_variable": "echo",
+                 "data": {"time": "in 1 minute", "days": "once", "label": text, "ring_on": ""}},
+                {"if": [{"condition": "template", "value_template": "{{ not (echo.id | default(false)) }}"}],
+                 "then": [{"stop": "l'Echo non ha confermato il promemoria", "error": True}]}]
+    if device.startswith("media_player."):
+        return [{"action": service(device), "data": {"titolo": "⏰ Promemoria", "messaggio": f"Promemoria: {text}",
+                                                     "livello": "importante", "voce": True,
+                                                     "altoparlanti": [device]}}]
+    return [{"action": service(device), "data": {"title": "⏰ Promemoria", "message": text, "data": {
+        "priority": "high", "ttl": 0, "channel": "Promemoria"}}}]
 
 
 def _clock(value) -> time:
@@ -159,22 +232,22 @@ def _automation(ha: HAClient, device: str, text: str, args: dict,
     if not isinstance(only_if, list):
         raise ReminderError("only_if deve essere una lista")
     conditions = [_condition(ha, c, "only_if") for c in only_if]
-    actions = [{"action": f"esphome.{device}{SUFFIX}",
-                "data": {"time": "in 1 minute", "days": "once", "label": text, "ring_on": ""}}]
+    actions = _give(device, text)
     once = args.get("repeat") is not True
     if schedule:
         clock, day = schedule
         trigger = {"trigger": "time", "at": f"{clock:%H:%M}:00"}
         once = isinstance(day, date)
         if once:  # only_if moves into the actions: when it is false that day, the automation is over all the same
-            actions = [{"if": conditions, "then": actions}]
+            if conditions:
+                actions = [{"if": conditions, "then": actions}]
             conditions = [{"condition": "template",
                            "value_template": "{{ now().date().isoformat() == '%s' }}" % day.isoformat()}]
         else:
             conditions.insert(0, {"condition": "time", "weekday": day})
     else:
         trigger = _trigger(ha, args["when"])
-    if once:  # last, so a reminder the Echo missed (offline) stays armed
+    if once:  # last, so a reminder the Echo missed (offline, refused) stays armed
         actions.append(SELF_OFF)
     return {"alias": f"{ALIAS}{text[:60]}",
             "description": f"Creato a voce in chiamata: \"{text}\" su {device}."
@@ -182,7 +255,7 @@ def _automation(ha: HAClient, device: str, text: str, args: dict,
             "triggers": [trigger], "conditions": conditions, "actions": actions, "mode": "single"}
 
 
-async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime,
+async def set_reminder(ha: HAClient, known: dict[str, str], args: dict, now: datetime,
                        on_start: Callable[[], None] = lambda: None) -> dict:
     """Set the reminder the AI asked for; raises ReminderError (nothing set) or HAError.
 
@@ -193,16 +266,29 @@ async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime
     if not text:
         raise ReminderError("manca il testo del promemoria")
     device = args.get("device")
-    if device not in known:
+    if not isinstance(device, str) or device not in known:
         raise ReminderError("device deve essere uno tra: " + ", ".join(known))
     schedule = _schedule(args, now)
     if bool(schedule) == bool(args.get("when")):
         raise ReminderError("indica o un orario (time o in_minutes) o un evento (when), non entrambi: "
                             "per un orario con condizioni usa only_if")
-    if schedule and not args.get("only_if"):
+    alarm = args.get("alarm") is True
+    if alarm and (not is_echo(device) or not schedule or args.get("only_if")):
+        raise ReminderError("una sveglia che suona finché non la spegni si può mettere solo su un Echo, a un orario e "
+                            "senza condizioni. Proponi a Dario un Echo, oppure un promemoria (senza alarm)")
+    if schedule and is_echo(device) and not args.get("only_if"):
         clock, day = schedule
         days = day.isoformat() if isinstance(day, date) else ",".join(day)
         on_start()
+        if alarm:
+            await ha.call_service("esphome", device + ALARM, {"time": f"{clock:%H:%M}", "days": days, "label": text})
+            # This action answers nothing, not even a refusal: only the Echo's own list tells.
+            listed = await ha.command({"type": "call_service", "domain": "esphome", "service": device + "_alarms_list",
+                                       "service_data": {}, "return_response": True})
+            if not any(a.get("on") and not a.get("reminder") and a.get("time") == f"{clock:%H:%M}"
+                       and a.get("label") == text for a in ((listed or {}).get("response") or {}).get("alarms") or []):
+                raise HAError("l'Echo non ha confermato la sveglia")
+            return {"status": "executed", "time": f"{clock:%H:%M}", "days": days}
         # return_response: without it HA does not report a reminder the Echo refused
         result = await ha.command({"type": "call_service", "domain": "esphome", "service": device + SUFFIX,
                                    "service_data": {"time": f"{clock:%H:%M}", "days": days, "label": text,
@@ -210,13 +296,20 @@ async def set_reminder(ha: HAClient, known: list[str], args: dict, now: datetime
         if not ((result or {}).get("response") or {}).get("id"):
             raise HAError("l'Echo non ha confermato il promemoria")
         return {"status": "executed", "time": f"{clock:%H:%M}", "days": days}
+    if schedule and isinstance(schedule[1], date):
+        if datetime.combine(schedule[1], schedule[0]) - now < MIN_LEAD:
+            raise ReminderError("mancano pochi secondi a quell'orario: usa in_minutes")
     config = _automation(ha, device, text, args, schedule)
     only_if = config["actions"][0].get("if", [])
     if err := await automations.validate(ha, config["triggers"], config["conditions"] + only_if):
         raise ReminderError(f"Home Assistant rifiuta la condizione: {err}")
     on_start()
     await automations.create_automation(ha, config)
-    out = {"status": "executed", "note": "quando scatta, l'Echo suona entro 1-2 minuti"}
+    out = {"status": "executed"}
+    if is_echo(device):
+        out["note"] = "quando scatta, l'Echo suona entro 1-2 minuti"
+    elif device.startswith("media_player."):
+        out["note"] = "lo legge una volta sola ad alta voce, e arriva anche una notifica sul telefono"
     if schedule:
         out |= {"time": f"{schedule[0]:%H:%M}",
                 "days": schedule[1].isoformat() if isinstance(schedule[1], date) else ",".join(schedule[1])}
@@ -236,10 +329,13 @@ async def delete_done(ha: HAClient) -> None:
     for rule in await automations.list_rules(ha):
         if not rule.entity_id or not rule.alias.startswith(ALIAS) or not _done(ha, rule.entity_id):
             continue
-        config = await automations.get_rule_config(ha, rule.id)
-        if (config.get("actions") or [None])[-1] == SELF_OFF:
-            await automations.delete_rule(ha, rule.id)
-            log.info("deleted finished reminder %s", rule.entity_id)
+        try:
+            config = await automations.get_rule_config(ha, rule.id)
+            if (config.get("actions") or [None])[-1] == SELF_OFF:
+                await automations.delete_rule(ha, rule.id)
+                log.info("deleted finished reminder %s", rule.entity_id)
+        except (HAError, KeyError) as e:  # one that fails must not keep the others
+            log.warning("cannot delete finished reminder %s: %r", rule.entity_id, e)
 
 
 class Cleaner:

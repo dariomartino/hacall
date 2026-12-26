@@ -49,7 +49,7 @@ class CallScope:
     notes: list[str] = field(default_factory=list)
     inject: Callable[[str], Awaitable[None]] | None = None  # set by the running attempt
     outgoing: bool = False  # Dario called home (calls.start_outgoing); never inferred from the title
-    reminder_devices: list[str] = field(default_factory=list)  # Echos that take reminders, found at answer
+    reminder_devices: dict[str, str] = field(default_factory=dict)  # reminders.devices, found at answer
 
 
 def check_actions(actions: list[AllowedAction]) -> None:
@@ -157,7 +157,7 @@ class ToolPolicy:
         self._scope = scope  # live: requests added mid-call extend it (CallService.add_to_call)
 
     @property
-    def reminder_devices(self) -> list[str]:
+    def reminder_devices(self) -> dict[str, str]:
         return self._scope.reminder_devices
 
     def can_read(self, entity_id: str) -> bool:
@@ -186,7 +186,7 @@ class ToolPolicy:
         return {**{k: v for k, v in data.items() if k not in TARGET_KEYS}, "entity_id": entity_id}
 
 
-def _reminder_schema(devices: list[str]) -> FunctionSchema:
+def _reminder_schema(devices: dict[str, str]) -> FunctionSchema:
     check = {
         "entity_id": {"type": "string", "description": "Se non lo conosci scrivi il nome: riceverai i candidati"},
         "state": {"type": "string", "description": "Stato di Home Assistant, es. on (porta aperta), off, home, "
@@ -197,12 +197,14 @@ def _reminder_schema(devices: list[str]) -> FunctionSchema:
     }
     return FunctionSchema(
         name="set_reminder",
-        description=("Imposta un promemoria che un Echo di casa suona e legge ad alta voce. Scatta a un orario "
+        description=("Imposta un promemoria su un Echo, un altoparlante o un telefono. Scatta a un orario "
                      "(time o in_minutes) oppure quando succede qualcosa in casa (when). Con only_if avvisa solo "
                      "se in quel momento le condizioni sono vere."),
         properties={
             "text": {"type": "string", "description": "Cosa leggere, es. Stendi i panni"},
-            "device": {"type": "string", "enum": devices},
+            "device": {"type": "string", "enum": list(devices)},
+            "alarm": {"type": "boolean", "description": "true per una sveglia: suona finché non la spegni. Solo sugli "
+                                                        "Echo, a un orario e senza only_if"},
             "time": {"type": "string", "description": "Orario HH:MM, 24 ore"},
             "in_minutes": {"type": "number", "description": "Tra quanti minuti, invece di time"},
             "days": {"type": "string", "description": "Con time: once (default, la prossima volta), today, tomorrow, "
@@ -285,7 +287,7 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
 
     async def do_set_reminder(args: dict, key: str) -> dict:
         device = str(args.get("device"))
-        svc = f"esphome.{device}{reminders.SUFFIX}"
+        svc = reminders.service(device, args.get("alarm") is True)
         try:
             result = await reminders.set_reminder(ha, policy.reminder_devices, args, datetime.now(), on_action_start)
             event = ActionEvent("executed", svc, device, "Promemoria impostato")
@@ -308,6 +310,7 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
         if key not in reminder_tasks:
             reminder_tasks[key] = asyncio.create_task(do_set_reminder(dict(params.arguments), key))
         await params.result_callback(await asyncio.shield(reminder_tasks[key]))
+        reminder_tasks.pop(key, None)  # delivered: the same request later in the call is a new reminder
 
     async def end_call(params: FunctionCallParams):
         await params.result_callback({"status": "ending"})

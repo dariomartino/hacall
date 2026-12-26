@@ -12,7 +12,7 @@ The Android app rings like a real phone call, and an AI talks to Dario about Hom
     - `escalation.py`: notify-then-call;
     - `requests.py`: parses `ha_voice_call_request`;
     - `automations.py`: HA automation config and labels;
-    - `reminders.py`: spoken reminders on the TECHO5 Echos (native at a time, one-shot automation on an event);
+    - `reminders.py`: spoken reminders on Echos, speakers and phones (native on a TECHO5 Echo at a time, else an HA automation; `Cleaner` deletes finished one-shot ones);
     - `ha.py`: the HA WS/REST client;
     - `api.py`: routes and lifespan;
     - `rulegen.py`: turns the app's free-text request into an HA automation (LLM);

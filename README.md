@@ -384,11 +384,19 @@ Nell'elenco **Regole**: l'interruttore attiva o disattiva la regola, il cestino 
 - Le regole create hanno l'etichetta `ha_voice_call`. L'elenco dell'app mostra le automazioni con quell'etichetta, comprese quelle scritte a mano.
 - Puoi modificarle o eliminarle anche in Home Assistant: Impostazioni → Automazioni, filtro etichetta `ha_voice_call`.
 
-## Promemoria a voce sugli Echo
+## Promemoria e sveglie a voce
 
-In chiamata puoi chiedere un promemoria su un Echo con firmware TECHO5 (quelli che in Home Assistant hanno l'azione `esphome.<nome>_reminder_set`). L'Echo suona, legge il testo e lo lascia sullo schermo finché non lo tocchi.
+In chiamata puoi chiedere un promemoria su qualunque dispositivo in grado di darlo:
 
-- **A un orario**: "ricordami alle 18 di stendere, sull'Echo dello studio", "tra 20 minuti", "domani alle 9", "ogni lunedì alle 8". Lo tiene l'Echo stesso, anche se Home Assistant è spento.
+| Dispositivo | Cosa fa |
+|---|---|
+| Echo con firmware TECHO5 (hanno l'azione `esphome.<nome>_reminder_set`) | Suona, legge il testo e lo lascia sullo schermo finché non lo tocchi. Può fare anche da **sveglia**, che suona finché non la spegni |
+| Google Home e Nest, soundbar, TV, tablet con Fully Kiosk | Legge il testo una volta, tramite `script.notifica`, che manda anche una notifica al telefono. Serve quello script, con il campo `altoparlanti` |
+| Telefono, orologio e tablet con l'app di Home Assistant | Notifica ad alta priorità |
+
+Home Assistant non può creare le sveglie native di Google Home. Gli Echo con firmware Amazon non sono supportati. Un dispositivo non disponibile all'inizio della chiamata non viene proposto.
+
+- **A un orario**: "ricordami alle 18 di stendere, sull'Echo dello studio", "tra 20 minuti", "domani alle 9", "ogni lunedì alle 8". Lo tiene l'Echo stesso, anche se Home Assistant è spento. Sugli altri dispositivi diventa un'automazione, come sotto.
 - **Quando succede qualcosa**: "quando torno a casa ricordami di svuotare la lavatrice, se è ancora piena". Crea un'automazione "⏰ Promemoria · ..." con l'etichetta `ha_voice_call`, quindi la vedi e la elimini dalle regole nell'app. Dopo il primo avviso si elimina da sola, a meno che tu non chieda di ripeterla. Lo stesso vale se a quell'orario la condizione non è vera. L'Echo suona entro 1-2 minuti dall'evento.
 - **A un orario, con condizioni**: "domani alle 20 ricordami di chiudere, se la finestra è aperta". Anche questa è un'automazione.
 
