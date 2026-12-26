@@ -19,6 +19,8 @@ class FakeHA:
         self._fail: str | None = None
         self.services: dict[str, dict] = {}  # get_services reply
         self.response: dict | None = {"id": "r1"}  # for calls with return_response
+        self.responses: dict[str, dict | str] = {}  # "domain.service" -> its response; a string is an error
+        self.history: dict[str, list] = {}
         self.entity_registry: list[dict] = []
         self.devices: list[dict] = []
         self.areas: list[dict] = []
@@ -159,13 +161,22 @@ class FakeHA:
                 self.service_calls.append({"domain": m["domain"], "service": m["service"],
                                            "service_data": m.get("service_data", {})})
                 if m.get("return_response"):
-                    ok["result"] = {"context": {}, "response": self.response}
+                    answer = self.responses.get(f"{m['domain']}.{m['service']}", self.response)
+                    if isinstance(answer, str):
+                        ok = {"id": mid, "type": "result", "success": False,
+                              "error": {"code": "home_assistant_error", "message": answer}}
+                    else:
+                        ok["result"] = {"context": {}, "response": answer}
         elif t == "get_services":
             ok["result"] = self.services
         elif t == "homeassistant/expose_entity/list":
             ok["result"] = {"exposed_entities": self.exposed}
         elif t == "config/entity_registry/list":
             ok["result"] = self.entity_registry
+        elif t == "config/entity_registry/get":
+            ok["result"] = next((e for e in self.entity_registry if e["entity_id"] == m["entity_id"]), None)
+        elif t == "history/history_during_period":
+            ok["result"] = {e: self.history[e] for e in m["entity_ids"] if e in self.history}
         elif t == "config/entity_registry/update":
             for e in self.entity_registry:
                 if e["entity_id"] == m["entity_id"]:

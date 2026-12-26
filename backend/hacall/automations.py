@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from hacall.ha import HAClient, HAError
 
 LABEL = "ha_voice_call"
+VISIBLE_LABEL = "Chiamata: visibile"  # shows an entity to the call AI without exposing it to Assist
 REGISTER_TIMEOUT = 10.0
 REGISTER_POLL = 0.25
 
@@ -25,6 +26,16 @@ async def ensure_label(ha: HAClient, name: str = LABEL) -> str:
         if lab["name"] == name:
             return lab["label_id"]
     return (await ha.command({"type": "config/label_registry/create", "name": name}))["label_id"]
+
+
+async def visible_entities(ha: HAClient) -> set[str]:
+    """Entities carrying VISIBLE_LABEL; the label is made by hand in HA, never here."""
+    label = next((lab["label_id"] for lab in await ha.command({"type": "config/label_registry/list"})
+                  if lab["name"] == VISIBLE_LABEL), None)
+    if label is None:
+        return set()
+    return {e["entity_id"] for e in await ha.command({"type": "config/entity_registry/list"})
+            if label in (e.get("labels") or [])}
 
 
 async def _entry(ha: HAClient, rule_id: str) -> dict | None:

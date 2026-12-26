@@ -83,7 +83,8 @@ LOCK_SCOPE = CallScope(entities=["lock.front"],
 async def test_schema_and_end_call(env):
     llm, _, _, _, ended, schema = env()
     assert isinstance(schema, ToolsSchema)
-    assert {f.name for f in schema.standard_tools} == {"get_state", "call_service", "end_call"}
+    assert {f.name for f in schema.standard_tools} == {
+        "get_state", "call_service", "end_call", "schedule_action", "list_reminders", "delete_reminder", "read_info"}
     assert await llm.call("end_call") == {"status": "ending"}
     assert ended == [True]
 
