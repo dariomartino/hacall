@@ -19,6 +19,7 @@ from hacall.settings import Settings
 
 log = logging.getLogger(__name__)
 
+REMINDER_RETRY = 60.0  # how long an interrupted set_reminder answers a retry instead of setting another
 # Keys HA reads as targets: model data must never widen a call beyond its entity_id.
 TARGET_KEYS = frozenset({"entity_id", "device_id", "area_id", "floor_id", "label_id", "target"})
 FORBIDDEN_DOMAINS = frozenset({"shell_command", "command_line", "hassio", "python_script",
@@ -309,7 +310,15 @@ def register_ha_tools(llm, ha: HAClient, policy: ToolPolicy, gate: ConfirmationG
         key = json.dumps(params.arguments, sort_keys=True, default=str)
         if key not in reminder_tasks:
             reminder_tasks[key] = asyncio.create_task(do_set_reminder(dict(params.arguments), key))
-        await params.result_callback(await asyncio.shield(reminder_tasks[key]))
+        task = reminder_tasks[key]
+        try:
+            await params.result_callback(await asyncio.shield(task))
+        except asyncio.CancelledError:  # interrupted: a retry within a minute gets this result
+            asyncio.get_running_loop().call_later(REMINDER_RETRY, reminder_tasks.pop, key, None)
+            raise
+        except BaseException:
+            reminder_tasks.pop(key, None)
+            raise
         reminder_tasks.pop(key, None)  # delivered: the same request later in the call is a new reminder
 
     async def end_call(params: FunctionCallParams):

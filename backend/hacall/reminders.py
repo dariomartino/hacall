@@ -105,10 +105,11 @@ def _give(device: str, text: str) -> list[dict]:
                  "then": [{"stop": "l'Echo non ha confermato il promemoria", "error": True}]}]
     if device.startswith("media_player."):
         return [{"action": service(device), "data": {"titolo": "⏰ Promemoria", "messaggio": f"Promemoria: {text}",
-                                                     "livello": "importante", "voce": True,
+                                                     # the other levels drop the notification if the phone is offline
+                                                     "livello": "info", "voce": True,
                                                      "altoparlanti": [device]}}]
-    return [{"action": service(device), "data": {"title": "⏰ Promemoria", "message": text, "data": {
-        "priority": "high", "ttl": 0, "channel": "Promemoria"}}}]
+    return [{"action": service(device), "data": {"title": "⏰ Promemoria", "message": text, "data": {  # no ttl 0: an offline phone gets it later
+        "priority": "high", "channel": "Promemoria"}}}]
 
 
 def _clock(value) -> time:
@@ -255,6 +256,17 @@ def _automation(ha: HAClient, device: str, text: str, args: dict,
             "triggers": [trigger], "conditions": conditions, "actions": actions, "mode": "single"}
 
 
+def _rings(alarm: dict, clock: time, day: date | list[str], text: str) -> bool:
+    """Whether this entry of the Echo's list is the alarm just asked for, not an older one on other days."""
+    if (not alarm.get("on") or alarm.get("reminder") or alarm.get("label") != text
+            or alarm.get("time") != f"{clock:%H:%M}" or not alarm.get("next")):
+        return False
+    rings = date.fromisoformat(alarm["next"][:10])
+    if isinstance(day, date):
+        return alarm.get("date") == day.isoformat() == rings.isoformat()
+    return not alarm.get("date") and WEEKDAYS[rings.weekday()] in day
+
+
 async def set_reminder(ha: HAClient, known: dict[str, str], args: dict, now: datetime,
                        on_start: Callable[[], None] = lambda: None) -> dict:
     """Set the reminder the AI asked for; raises ReminderError (nothing set) or HAError.
@@ -285,8 +297,7 @@ async def set_reminder(ha: HAClient, known: dict[str, str], args: dict, now: dat
             # This action answers nothing, not even a refusal: only the Echo's own list tells.
             listed = await ha.command({"type": "call_service", "domain": "esphome", "service": device + "_alarms_list",
                                        "service_data": {}, "return_response": True})
-            if not any(a.get("on") and not a.get("reminder") and a.get("time") == f"{clock:%H:%M}"
-                       and a.get("label") == text for a in ((listed or {}).get("response") or {}).get("alarms") or []):
+            if not any(_rings(a, clock, day, text) for a in ((listed or {}).get("response") or {}).get("alarms") or []):
                 raise HAError("l'Echo non ha confermato la sveglia")
             return {"status": "executed", "time": f"{clock:%H:%M}", "days": days}
         # return_response: without it HA does not report a reminder the Echo refused

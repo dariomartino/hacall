@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from hacall import automations, reminders
+from hacall import automations, reminders, tools
 from hacall.ha import HAClient, HAError
 from hacall.reminders import ReminderError, set_reminder
 from hacall.tools import CallScope, ConfirmationGate, ToolPolicy, register_ha_tools
@@ -70,10 +70,10 @@ async def test_devices(ha, fake_ha):
 
 @pytest.mark.parametrize("device, action", [
     (NEST, {"action": "script.notifica", "data": {
-        "titolo": "⏰ Promemoria", "messaggio": "Promemoria: Stendi", "livello": "importante", "voce": True,
+        "titolo": "⏰ Promemoria", "messaggio": "Promemoria: Stendi", "livello": "info", "voce": True,
         "altoparlanti": [NEST]}}),
     (PHONE, {"action": PHONE, "data": {"title": "⏰ Promemoria", "message": "Stendi", "data": {
-        "priority": "high", "ttl": 0, "channel": "Promemoria"}}}),
+        "priority": "high", "channel": "Promemoria"}}}),
 ])
 async def test_other_devices_use_an_automation_even_for_a_plain_time(ha, fake_ha, device, action):
     r = await remind(ha, device=device, time="18:00")
@@ -85,15 +85,22 @@ async def test_other_devices_use_an_automation_even_for_a_plain_time(ha, fake_ha
 
 
 async def test_alarm_on_an_echo(ha, fake_ha):
-    ring = {"time": "07:00", "label": "Stendi", "on": True, "reminder": False}
+    ring = {"time": "07:00", "label": "Stendi", "on": True, "reminder": False,
+            "next": "2026-12-28T07:00:00+01:00"}  # a Monday
     fake_ha.response = {"alarms": [ring]}
     assert (await remind(ha, time="07:00", days="weekdays", alarm=True))["status"] == "executed"
     assert fake_ha.service_calls[:1] == [{"domain": "esphome", "service": "echo_studio_alarm_set", "service_data": {
         "time": "07:00", "days": "mon,tue,wed,thu,fri", "label": "Stendi"}}]
-    for alarms in ([], [ring | {"on": False}], [ring | {"reminder": True}], [ring | {"time": "07:30"}]):
+    for alarms in ([], [ring | {"on": False}], [ring | {"reminder": True}], [ring | {"time": "07:30"}],
+                   [ring | {"next": ""}], [ring | {"next": "2026-12-26T07:00:00+01:00"}]):  # an older one, on Saturday
         fake_ha.response = {"alarms": alarms}
         with pytest.raises(HAError, match="sveglia"):  # never a wake-up that will not ring
-            await remind(ha, time="07:00", alarm=True)
+            await remind(ha, time="07:00", days="weekdays", alarm=True)
+    fake_ha.response = {"alarms": [ring]}
+    with pytest.raises(HAError, match="sveglia"):  # the weekday one is not the one-off asked for
+        await remind(ha, time="07:00", days="2026-12-28", alarm=True)
+    fake_ha.response = {"alarms": [ring | {"date": "2026-12-28"}]}
+    assert (await remind(ha, time="07:00", days="2026-12-28", alarm=True))["status"] == "executed"
 
 
 @pytest.mark.parametrize("args, time, days", [
@@ -248,7 +255,7 @@ async def test_ha_rejecting_the_automation(ha, fake_ha):
     assert not fake_ha.automation_configs
 
 
-async def test_tool_reports_each_outcome(ha, fake_ha):
+async def test_tool_reports_each_outcome(ha, fake_ha, monkeypatch):
     llm, events, started = FakeLLM(), [], []
 
     async def on_action(ev):
@@ -286,6 +293,17 @@ async def test_tool_reports_each_outcome(ha, fake_ha):
         await task
     assert (await llm.call("set_reminder", **args, in_minutes=7))["status"] == "executed"
     assert len(fake_ha.service_calls) == before + 1 and len(events) == 4
+    # interrupted and never retried: after a while the same words are a new request
+    monkeypatch.setattr(tools, "REMINDER_RETRY", 0.05)
+    task = asyncio.create_task(llm.call("set_reminder", **args, in_minutes=8))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.2)
+    assert (await llm.call("set_reminder", **args, in_minutes=8))["status"] == "executed"
+    assert len(fake_ha.service_calls) == before + 3
 
 
 async def test_one_failing_delete_does_not_keep_the_others(ha, fake_ha, monkeypatch):
