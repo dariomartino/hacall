@@ -93,6 +93,17 @@
             </intent-filter>
         </service>
 
+        <!-- Same button as a media app: the only kind Android Auto shows when the app is not from Play -->
+        <service
+            android:name=".ui.car.CallHomeMediaService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/widget_call_home">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
         <meta-data
             android:name="androidx.car.app.minCarApiLevel"
             android:value="1" />

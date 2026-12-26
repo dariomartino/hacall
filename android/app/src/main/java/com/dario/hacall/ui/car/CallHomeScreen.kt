@@ -1,5 +1,6 @@
 package com.dario.hacall.ui.car
 
+import android.content.Context
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
@@ -21,6 +22,7 @@ import com.dario.hacall.service.HACallConnectionManager
 import com.dario.hacall.ui.call.ActiveCallUiEvent
 import com.dario.hacall.ui.call.ActiveCallUiState
 import com.dario.hacall.ui.call.ActiveCallViewModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
@@ -48,9 +50,10 @@ fun carCallView(placed: ActiveCallUiState?, answered: AnsweredCall?, notice: Str
 
 /**
  * Places the call with the same [ActiveCallViewModel] as the phone's call screen (backend route,
- * ringback, audio service), so the phone can stay locked in a pocket.
+ * ringback, audio service), so the phone can stay locked in a pocket. Used by both car entry
+ * points; [scope] is on the main thread and [onChange] runs after every change of [view].
  */
-class CallHomeScreen(carContext: CarContext) : Screen(carContext) {
+class CarCaller(private val context: Context, private val scope: CoroutineScope, private val onChange: () -> Unit) {
     // Clearing this store ends a call still being placed, like closing the phone's call screen.
     private val store = ViewModelStore()
     private var call: ActiveCallViewModel? = null
@@ -58,30 +61,79 @@ class CallHomeScreen(carContext: CarContext) : Screen(carContext) {
     private var answered: AnsweredCall? = null
     private var notice: String? = null
 
+    val view: CarCallView get() = carCallView(placed, answered, notice)
+
     init {
-        lifecycleScope.launch {
-            HACallConnectionManager.answeredCall.collect { answered = it; invalidate() }
+        // Dispatched, not immediate: onChange must not run before the owner has finished creating this.
+        scope.launch(Dispatchers.Main) {
+            HACallConnectionManager.answeredCall.collect { answered = it; onChange() }
         }
+    }
+
+    fun close() = store.clear()
+
+    fun callHome() {
+        if (call != null || answered != null) return
+        val vm = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[ActiveCallViewModel::class.java]
+        call = vm
+        scope.launch {
+            // The device key may touch the Keystore: read it off the main thread.
+            if (withContext(Dispatchers.IO) { HACallApp.userPreferences.deviceKey } == null) {
+                reset(CAR_NOT_PAIRED)
+                return@launch
+            }
+            vm.initializeOutgoing()
+            try {
+                vm.uiState.takeWhile { !it.finish }.collect { placed = it; onChange() }
+            } finally {
+                reset(null)
+            }
+        }
+    }
+
+    fun hangUp() {
+        val vm = call
+        if (vm != null) {
+            vm.onEvent(ActiveCallUiEvent.EndCall)
+        } else {
+            answered?.let { HACallConnectionManager.endActiveCall(context, it.callId) }
+        }
+    }
+
+    private fun reset(message: String?) {
+        store.clear()
+        call = null
+        placed = null
+        notice = message
+        onChange()
+    }
+}
+
+/** Android Auto shows this Car App Library screen only when the app comes from Play; see [CallHomeMediaService]. */
+class CallHomeScreen(carContext: CarContext) : Screen(carContext) {
+    private val caller = CarCaller(carContext, lifecycleScope, ::invalidate)
+
+    init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onDestroy(owner: LifecycleOwner) = store.clear()
+            override fun onDestroy(owner: LifecycleOwner) = caller.close()
         })
     }
 
     override fun onGetTemplate(): Template {
-        val view = carCallView(placed, answered, notice)
+        val view = caller.view
         val action = if (view.hangup) {
             Action.Builder()
                 .setTitle("Riattacca")
                 .setIcon(icon(R.drawable.ic_call_end))
                 .setBackgroundColor(CarColor.RED)
-                .setOnClickListener(::hangUp)
+                .setOnClickListener(caller::hangUp)
                 .build()
         } else {
             Action.Builder()
                 .setTitle("Chiama casa")
                 .setIcon(icon(R.drawable.ic_call))
                 .setBackgroundColor(CarColor.GREEN)
-                .setOnClickListener(::callHome)
+                .setOnClickListener(caller::callHome)
                 .build()
         }
         return MessageTemplate.Builder(view.message)
@@ -92,40 +144,4 @@ class CallHomeScreen(carContext: CarContext) : Screen(carContext) {
     }
 
     private fun icon(res: Int) = CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
-
-    private fun callHome() {
-        if (call != null || answered != null) return
-        val vm = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[ActiveCallViewModel::class.java]
-        call = vm
-        lifecycleScope.launch {
-            // The device key may touch the Keystore: read it off the main thread.
-            if (withContext(Dispatchers.IO) { HACallApp.userPreferences.deviceKey } == null) {
-                reset(CAR_NOT_PAIRED)
-                return@launch
-            }
-            vm.initializeOutgoing()
-            try {
-                vm.uiState.takeWhile { !it.finish }.collect { placed = it; invalidate() }
-            } finally {
-                reset(null)
-            }
-        }
-    }
-
-    private fun hangUp() {
-        val vm = call
-        if (vm != null) {
-            vm.onEvent(ActiveCallUiEvent.EndCall)
-        } else {
-            answered?.let { HACallConnectionManager.endActiveCall(carContext, it.callId) }
-        }
-    }
-
-    private fun reset(message: String?) {
-        store.clear()
-        call = null
-        placed = null
-        notice = message
-        invalidate()
-    }
 }

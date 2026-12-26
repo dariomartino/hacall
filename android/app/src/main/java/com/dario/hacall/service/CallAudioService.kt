@@ -128,7 +128,10 @@ class CallAudioService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "startForeground failed", e)
-            call?.let { endCall(this, it.callId, "error") }
+            call?.let {
+                endCall(this, it.callId, "error")
+                HACallConnectionManager.decline(it.callId, "rejected") // no audio will ever start: free the backend slot
+            }
             if (dial != null && pendingDial === dial) pendingDial = null // dialed() reports the failure
             stopSelf()
             return START_NOT_STICKY

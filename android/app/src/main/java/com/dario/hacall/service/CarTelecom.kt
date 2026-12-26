@@ -82,8 +82,11 @@ object CarTelecom {
         add(conn, callerName)
     }
 
-    /** The backend accepted Dario's call: it is active at once (there is no remote ringing). */
-    fun startOutgoing(context: Context, call: AnsweredCall) {
+    /**
+     * The backend accepted Dario's call: it is active at once (there is no remote ringing).
+     * [onAdded] runs on the main thread, after this returns: true once Telecom has the call, false if it refused it.
+     */
+    fun startOutgoing(context: Context, call: AnsweredCall, onAdded: (Boolean) -> Unit) {
         val conn = HACallConnection(context, isIncoming = false).apply {
             callId = call.callId
             callToken = call.callToken
@@ -92,12 +95,13 @@ object CarTelecom {
         }
         HACallConnectionManager.setActiveConnection(conn)
         conn.activateOutgoing()
-        add(conn, call.title)
+        add(conn, call.title, onAdded)
     }
 
-    private fun add(conn: HACallConnection, name: String) {
+    private fun add(conn: HACallConnection, name: String, onAdded: (Boolean) -> Unit = {}) {
         val cm = calls ?: return
         HACallConnectionManager.scope.launch {
+            var added = false
             try {
                 cm.addCall(
                     CallAttributesCompat(
@@ -120,11 +124,16 @@ object CarTelecom {
                     },
                     onSetActive = {},
                     onSetInactive = {}
-                ) { mirror(conn) }
+                ) {
+                    added = true
+                    launch { onMain { onAdded(true) } }
+                    mirror(conn)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 // The connection works without Telecom: the call goes on, only not in the car.
                 Log.w(TAG, "addCall failed for ${conn.callId}", e)
+                if (!added) onMain { onAdded(false) }
             }
         }
     }

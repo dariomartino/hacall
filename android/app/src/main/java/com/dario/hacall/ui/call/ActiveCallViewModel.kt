@@ -114,10 +114,28 @@ private suspend fun defaultPlaceCall(): AnsweredCall = withContext(Dispatchers.I
  */
 private fun defaultStartAudio(call: AnsweredCall): Boolean {
     HACallConnectionManager.markAnswered(call)
-    if (CarTelecom.inCar()) CarTelecom.startOutgoing(HACallApp.instance, call)
-    if (CallAudioService.dialed(call)) return true
+    val inCar = CarTelecom.inCar()
+    var started = false
+    if (inCar) CarTelecom.startOutgoing(HACallApp.instance, call) { added ->
+        if (!started) startAudioFromCar(call, added)
+    }
+    started = CallAudioService.dialed(call)
+    if (started || inCar) return true
     CallAudioService.endCall(HACallApp.instance, call.callId, "error")
     return false
+}
+
+/**
+ * From the car the app has no visible screen, so Android may refuse the microphone service at dial
+ * time. An app with a call in Telecom may start it: try again once Telecom has ours.
+ */
+private fun startAudioFromCar(call: AnsweredCall, added: Boolean) {
+    fun current() = HACallConnectionManager.answeredCall.value?.callId == call.callId
+    if (current()) {
+        if (added) CallAudioService.start(HACallApp.instance, call)
+        else CallAudioService.endCall(HACallApp.instance, call.callId, "error")
+    }
+    if (!current()) HACallConnectionManager.decline(call.callId, "rejected") // free the backend's call slot
 }
 
 private suspend fun defaultLoadPersona(personaId: String?): PersonaView {

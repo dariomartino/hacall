@@ -221,7 +221,7 @@ Si apre la schermata di chiamata, senti due squilli e poi risponde l'AI ("Ciao D
 
 In auto, con il telefono collegato ad Android Auto:
 
-- l'icona **Chiama casa** compare tra le app di Android Auto. Toccala e poi tocca **Chiama casa**: la chiamata parte come dal telefono (squilli, poi l'AI), anche con il telefono bloccato in tasca. Durante la chiamata la schermata mostra lo stato e il pulsante **Riattacca**;
+- l'icona **Chiama casa** compare tra le app multimediali di Android Auto. Aprila e tocca la riga **Chiama casa**: la chiamata parte come dal telefono (squilli, poi l'AI), anche con il telefono bloccato in tasca. Durante la chiamata la stessa riga diventa **Riattacca**. Solo il tocco chiama: la ripresa automatica della musica e i tasti play/pausa del volante non fanno partire niente;
 - quando casa ti chiama, la chiamata compare sul display dell'auto con Rispondi/Rifiuta;
 - audio e microfono passano dall'auto, sia per le chiamate in arrivo sia per quelle che fai tu.
 
@@ -235,7 +235,7 @@ L'app non arriva dal Play Store, quindi Android Auto va preparato una volta:
 4. Scollega e ricollega il telefono all'auto. In Android Auto → **Personalizza Avvio app** controlla che **Chiama casa** sia visibile.
 5. Concedi il **Microfono** all'app (vedi sopra). Il permesso **Dispositivi nelle vicinanze** (Bluetooth) è facoltativo: serve solo a mostrare il nome dell'auto tra le uscite audio.
 
-Limite noto: secondo la documentazione Google, "Origini sconosciute" vale per app multimediali e di messaggistica, ma **non** per le app costruite con la Car App Library come questa. Se l'icona non compare nell'auto vera, l'unica strada documentata è pubblicare l'app su un canale di **test interno** del Play Console. Sul Desktop Head Unit (DHU) di Android Studio, con "Origini sconosciute" attivo, si può provare comunque. Le chiamate in arrivo e l'audio in auto non dipendono dall'icona.
+Perché un'app "multimediale": "Origini sconosciute" vale per le app multimediali ma **non** per quelle costruite con la Car App Library ([documentazione Google](https://developer.android.com/training/cars/testing)). L'app contiene anche una schermata Car App Library con il pulsante grande, che in auto compare solo se l'app è installata da un canale di **test interno** del Play Console. Le chiamate in arrivo e l'audio in auto non dipendono dall'icona.
 
 ## Prova delle azioni (conferma vocale)
 
